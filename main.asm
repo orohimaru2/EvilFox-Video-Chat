@@ -35,6 +35,7 @@ ID_VOICE_GENERATE = 128
 ID_OWN_EDIT = 129
 ID_PEER_EDIT = 130
 ID_KEY_CAPTION = 131
+ID_UPDATE_CHECK = 132
 WM_STUN_DONE = 8001h
 CURRENT_USER = 0FFFFFFFF80000001h
 BACKGROUND = 1D1411h
@@ -163,6 +164,9 @@ start:
     jz failed
     mov [main_window], rax
     invoke ShowWindow, rax, SW_SHOWNORMAL
+    if ~ defined TEST_SETTINGS
+        invoke SetTimer, [main_window], UPDATE_TIMER, 7000, 0
+    end if
 .messages:
     invoke GetMessageW, msg, 0, 0, 0
     test eax, eax
@@ -201,6 +205,10 @@ start:
     invoke DeleteObject, [button_brush]
     invoke DeleteObject, [pressed_brush]
     invoke DeleteObject, [disabled_brush]
+    cmp [update_process], 0
+    je @f
+    invoke CloseHandle, [update_process]
+@@:
     invoke ExitProcess, 0
 failed:
     invoke MessageBoxW, 0, start_error, window_title, MB_ICONERROR
@@ -516,6 +524,8 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetTextColor, rsi, eax
     mov eax, [rbx+4]
     sub eax, ID_PASTE
+    cmp eax, ID_UPDATE_CHECK
+    je .update_check
     cmp eax, ID_VOICE_GENERATE - ID_PASTE
     ja .plain_text
     mov ax, [button_icons+rax*2]
@@ -594,6 +604,8 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     je .language
     cmp eax, ID_ENGLISH
     je .language
+    cmp eax, ID_UPDATE_CHECK
+    je .update_check
     cmp eax, ID_VOICE_GENERATE
     je .voice_generate
     cmp eax, ID_VIDEO_CALL
@@ -614,6 +626,9 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     cmp rax, 32
     ja .done
     status donate_error
+    jmp .done
+.update_check:
+    fastcall update_launch, 1
     jmp .done
 .voice_generate:
     cmp [voice_socket], -1
@@ -642,6 +657,12 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     fastcall voice_render, [hwnd]
     jmp .done
 .timer:
+    cmp [wparam], UPDATE_TIMER
+    jne .voice_timer
+    invoke SetTimer, [hwnd], UPDATE_TIMER, 21600000, 0
+    fastcall update_launch, 0
+    jmp .done
+.voice_timer:
     cmp [wparam], VOICE_TIMER
     jne .mic_timer
     fastcall voice_poll, [hwnd]
@@ -726,6 +747,10 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov edx, 8
 @@:
     invoke AppendMenuW, rbx, edx, ID_HIDE_NICK, r9
+    invoke AppendMenuW, rbx, 800h, 0, 0
+    mov eax, [ui_language]
+    mov r9, [update_menu_label+rax*8]
+    invoke AppendMenuW, rbx, 0, ID_UPDATE_CHECK, r9
     invoke GetWindowRect, [settings_button], menu_rect
     invoke TrackPopupMenu, rbx, 100h or 80h or 8, [menu_rect.right], [menu_rect.bottom], 0, [hwnd], 0
     mov esi, eax
@@ -938,6 +963,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov rax, [card_brush]
     ret
 .quit:
+    invoke KillTimer, [hwnd], UPDATE_TIMER
     fastcall voice_stop, [hwnd]
     fastcall mic_stop, [hwnd]
     invoke PostQuitMessage, 0
@@ -961,8 +987,30 @@ include 'voice.inc'
 include 'voice-crypto.inc'
 include 'discovery.inc'
 include 'video.inc'
+include 'update.inc'
 
 section '.data' data readable writeable
+update_script file 'update.ps1'
+update_script_end:
+align 8
+update_process dq 0
+update_startup dd 104
+               rb 100
+update_child rb 24
+update_chars dd 0
+update_pid_format du '%u',0
+update_options du '0',0,'1',0
+update_powershell_suffix du '\WindowsPowerShell\v1.0\powershell.exe',0
+update_command_prefix du 'powershell.exe -NoLogo -NoProfile -NonInteractive -STA -EncodedCommand '
+update_prefix_length = ($ - update_command_prefix)/2
+                      du 0
+update_file_var du 'EVILFOX_UPDATE_FILE',0
+update_pid_var du 'EVILFOX_UPDATE_PID',0
+update_language_var du 'EVILFOX_UPDATE_LANGUAGE',0
+update_manual_var du 'EVILFOX_UPDATE_MANUAL',0
+bilingual update_menu_label, 'Проверить обновления', 'Check for updates'
+update_pid rw 16
+update_powershell rw 512
 window_class WNDCLASSEX sizeof.WNDCLASSEX, 0, window_proc, 0, 0, 0, 0, 0, 0, 0, class_name, 0
 msg MSG
 paint_state PAINTSTRUCT
@@ -1264,7 +1312,7 @@ bilingual profile_error, 'Не удалось сохранить профиль.
 peer_buffer rw 257
 class_name du 'EvilFoxNativeWindow', 0
 window_title du 'EvilFox Video Chat - FASM', 0
-bilingual heading, 'EvilFox Video Chat · 2.0.0 BETA', 'EvilFox Video Chat · 2.0.0 BETA'
+bilingual heading, 'EvilFox Video Chat · 2.1.0', 'EvilFox Video Chat · 2.1.0'
 bilingual preview_label, 'Комната звонка', 'Call room'
 bilingual id_label, 'ID собеседника', 'Peer ID'
 bilingual panel_heading, 'Собеседник и ID', 'Contact and ID'
@@ -1336,13 +1384,20 @@ stun_ip_text rw 16
 stun_result rw 128
 winsock_data rb 512
 
+update_file rw 32768
+update_utf16 rw 12000
+update_command rw UPDATE_COMMAND_CAPACITY
+
 section '.idata' import data readable writeable
 library kernel32, 'KERNEL32.DLL', user32, 'USER32.DLL', gdi32, 'GDI32.DLL', \
         advapi32, 'ADVAPI32.DLL', shell32, 'SHELL32.DLL', dwmapi, 'DWMAPI.DLL', \
         ws2_32, 'WS2_32.DLL', bcrypt, 'BCRYPT.DLL', comdlg32, 'COMDLG32.DLL', gdiplus, 'GDIPLUS.DLL', winmm, 'WINMM.DLL', crypt32, 'CRYPT32.DLL', avicap32, 'AVICAP32.DLL'
 import kernel32, GetModuleHandleW, 'GetModuleHandleW', ExitProcess, 'ExitProcess', \
        CreateThread, 'CreateThread', CloseHandle, 'CloseHandle', lstrlenW, 'lstrlenW', lstrcpyW, 'lstrcpyW', \
-       CreateMutexW, 'CreateMutexW', WaitForSingleObject, 'WaitForSingleObject', ReleaseMutex, 'ReleaseMutex', lstrcmpW, 'lstrcmpW', GetTickCount64, 'GetTickCount64'
+       CreateMutexW, 'CreateMutexW', WaitForSingleObject, 'WaitForSingleObject', ReleaseMutex, 'ReleaseMutex', lstrcmpW, 'lstrcmpW', GetTickCount64, 'GetTickCount64', \
+       GetSystemDirectoryW, 'GetSystemDirectoryW', GetModuleFileNameW, 'GetModuleFileNameW', \
+       MultiByteToWideChar, 'MultiByteToWideChar', GetCurrentProcessId, 'GetCurrentProcessId', \
+       SetEnvironmentVariableW, 'SetEnvironmentVariableW', CreateProcessW, 'CreateProcessW'
 import user32, RegisterClassExW, 'RegisterClassExW', CreateWindowExW, 'CreateWindowExW', ShowWindow, 'ShowWindow', \
        GetMessageW, 'GetMessageW', TranslateMessage, 'TranslateMessage', DispatchMessageW, 'DispatchMessageW', \
        DefWindowProcW, 'DefWindowProcW', LoadCursorW, 'LoadCursorW', SendMessageW, 'SendMessageW', \
@@ -1372,7 +1427,7 @@ import bcrypt, BCryptGenRandom, 'BCryptGenRandom', BCryptOpenAlgorithmProvider, 
        BCryptEncrypt, 'BCryptEncrypt', BCryptDecrypt, 'BCryptDecrypt', BCryptDestroyKey, 'BCryptDestroyKey', \
        BCryptCloseAlgorithmProvider, 'BCryptCloseAlgorithmProvider'
 import avicap32, capCreateCaptureWindowW, 'capCreateCaptureWindowW'
-import crypt32, CryptStringToBinaryW, 'CryptStringToBinaryW'
+import crypt32, CryptStringToBinaryW, 'CryptStringToBinaryW', CryptBinaryToStringW, 'CryptBinaryToStringW'
 import comdlg32, GetOpenFileNameW, 'GetOpenFileNameW'
 import gdiplus, GdiplusStartup, 'GdiplusStartup', GdiplusShutdown, 'GdiplusShutdown', \
        GdipLoadImageFromFile, 'GdipLoadImageFromFile', GdipDisposeImage, 'GdipDisposeImage', \
@@ -1396,7 +1451,7 @@ version_data:
     dw version_end-version_data, 52, 0
     du 'VS_VERSION_INFO', 0
     align 4
-    dd 0FEEF04BDh, 10000h, 20000h, 0, 20000h, 0, 3Fh, 2, 40004h, 1, 0, 0, 0
+    dd 0FEEF04BDh, 10000h, 20001h, 0, 20001h, 0, 3Fh, 0, 40004h, 1, 0, 0, 0
 version_strings:
     dw version_strings_end-version_strings, 0, 1
     du 'StringFileInfo', 0
@@ -1409,14 +1464,14 @@ file_version:
     dw file_version_end-file_version, 11, 1
     du 'FileVersion', 0
     align 4
-    du '2.0.0 BETA', 0
+    du '2.1.0', 0
 file_version_end:
     align 4
 product_version:
     dw product_version_end-product_version, 11, 1
     du 'ProductVersion', 0
     align 4
-    du '2.0.0 BETA', 0
+    du '2.1.0', 0
 product_version_end:
 version_table_end:
 version_strings_end:
