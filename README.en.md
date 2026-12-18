@@ -1,4 +1,4 @@
-# EvilFox Video Chat 2.2.0 for Windows x64 (FASM)
+# EvilFox Video Chat 3.0.0 BETA for Windows x64 (FASM)
 
 [Русский](README.md) · **English**
 
@@ -89,7 +89,7 @@ and traffic metadata. This mode requires UDP access to the relay.
 
 You can turn the camera and microphone on or off independently. Video requires a camera compatible with Windows Video for Windows (AVICap) and runs at up to five frames per second at 128 × 96. If the camera is unavailable, the audio call continues. After a connection loss, turn the camera back on manually.
 
-On two 2.2.0 clients, open Chat below the video and press Enter to send up to 300 UTF-16 code units. Sent messages appear after acknowledgement. History clears when the call ends.
+On two 3.0.0 BETA clients, open Chat below the video and press Enter to send up to 300 UTF-16 code units. Sent messages appear after acknowledgement. History clears when the call ends.
 
 Screen shares the entire primary monitor including notifications after confirmation, replacing camera video at 128 × 96 and up to 5 fps. Hide sensitive information first. Stop restores the previous camera mode. Sharing stops on disconnection.
 
@@ -103,7 +103,7 @@ The client checks [GitHub Releases](https://github.com/orohimaru2/EvilFox-Video-
 - **Skip this version** saves your choice in your Windows profile. The client offers a newer version when one becomes available.
 - **Later** postpones the decision until the next check.
 
-A public release must include an uploaded `EvilFoxNative.exe` with a SHA-256 digest in GitHub's release metadata. Use a tag such as `v2.0.1` or `v2.0.1-beta` and matching version information in the EXE. Updates use Windows PowerShell and require write access to the client folder.
+A public release must include an uploaded `EvilFoxNative.exe` with a SHA-256 digest in GitHub's release metadata. Use a tag such as `v2.0.1` or `v3.0.0-beta` and matching version information in the EXE. Updates use Windows PowerShell and require write access to the client folder.
 
 ## Error log
 

@@ -1692,7 +1692,7 @@ bilingual profile_error, 'Не удалось сохранить профиль.
 peer_buffer rw 257
 class_name du 'EvilFoxNativeWindow', 0
 window_title du 'EvilFox Video Chat - FASM', 0
-bilingual heading, 'EvilFox Video Chat · 2.2.0', 'EvilFox Video Chat · 2.2.0'
+bilingual heading, 'EvilFox Video Chat · 3.0.0 BETA', 'EvilFox Video Chat · 3.0.0 BETA'
 bilingual preview_label, 'Комната звонка', 'Call room'
 bilingual id_label, 'ID собеседника', 'Peer ID'
 bilingual panel_heading, 'Собеседник и ID', 'Contact and ID'
@@ -1848,7 +1848,7 @@ version_data:
     dw version_end-version_data, 52, 0
     du 'VS_VERSION_INFO', 0
     align 4
-    dd 0FEEF04BDh, 10000h, 20002h, 0, 20002h, 0, 3Fh, 0, 40004h, 1, 0, 0, 0
+    dd 0FEEF04BDh, 10000h, 30000h, 0, 30000h, 0, 3Fh, 2, 40004h, 1, 0, 0, 0
 version_strings:
     dw version_strings_end-version_strings, 0, 1
     du 'StringFileInfo', 0
@@ -1861,14 +1861,14 @@ file_version:
     dw file_version_end-file_version, 11, 1
     du 'FileVersion', 0
     align 4
-    du '2.2.0', 0
+    du '3.0.0 BETA', 0
 file_version_end:
     align 4
 product_version:
     dw product_version_end-product_version, 11, 1
     du 'ProductVersion', 0
     align 4
-    du '2.2.0', 0
+    du '3.0.0 BETA', 0
 product_version_end:
 version_table_end:
 version_strings_end:
