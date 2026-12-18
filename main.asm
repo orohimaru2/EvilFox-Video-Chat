@@ -8,9 +8,11 @@ ID_SAVE = 101
 ID_COPY = 102
 ID_DONATE = 103
 ID_STUN = 104
-ID_SOUND = 105
-ID_MIXER = 106
-ID_SHARE = 107
+ID_CHAT = 107
+ID_CHAT_SEND = 139
+ID_CHAT_INPUT = 140
+ID_CHAT_HISTORY = 141
+ID_SCREEN = 142
 ID_SETTINGS = 108
 ID_RUSSIAN = 109
 ID_ENGLISH = 110
@@ -36,22 +38,27 @@ ID_OWN_EDIT = 129
 ID_PEER_EDIT = 130
 ID_KEY_CAPTION = 131
 ID_UPDATE_CHECK = 132
+ID_ERROR_LOG = 133
+ID_ROUTE_SETTINGS = 134
+ID_VOLUME_DOWN = 135
+ID_VOLUME_UP = 136
+ID_FORGET_RELAY = 138
 WM_STUN_DONE = 8001h
 CURRENT_USER = 0FFFFFFFF80000001h
-BACKGROUND = 1D1411h
-FOREGROUND = 0FAF4F4h
-MINT = 0CDECA7h
-CARD = 302224h
-FIELD = 24191Bh
-SELF_TILE = 51334Ah
-OUTLINE = 4E3746h
-MUTED = 0C9B8C8h
-BUTTON = 49334Ah
-BUTTON_PUSHED = 634565h
-BUTTON_DISABLED = 382A38h
+BACKGROUND = 1C1910h
+FOREGROUND = 0F3F4EEh
+MINT = 0C7EA81h
+CARD = 262317h
+FIELD = 201D12h
+SELF_TILE = 3D3622h
+OUTLINE = 43402Dh
+MUTED = 0B8B8A4h
+BUTTON = 3C3826h
+BUTTON_PUSHED = 514D34h
+BUTTON_DISABLED = 322E21h
 INK = 26191Eh
-ACCENT = 0FFBCDFh
-DANGER = 50416Ch
+ACCENT = 0E9E476h
+DANGER = 5035B2h
 CAUTION = 0A9C7FFh
 DIMMED = 0A894A7h
 
@@ -79,7 +86,11 @@ macro control class, caption, style, x, y, width, height, identifier, output
     invoke CreateWindowExW, 0, class, r8, WS_CHILD or WS_VISIBLE or style, \
            x, y, width, height, [hwnd], identifier, [instance], 0
     test rax, rax
-    jz .creation_failed
+    jnz @f
+    invoke GetLastError
+    log_error log_control_creation, identifier
+    jmp .creation_failed
+@@:
     if ~ output eq 0
         mov [output], rax
     end if
@@ -100,12 +111,24 @@ macro status label
     call render_status
 }
 
+macro log_error event, value
+{
+    fastcall log_write, event, value
+}
+
+macro log_socket event
+{
+    invoke WSAGetLastError
+    fastcall log_write, event, eax
+}
+
 section '.text' code readable executable
 start:
     sub rsp, 8
     invoke GetModuleHandleW, 0
     mov [instance], rax
     mov [window_class.hInstance], rax
+    call log_init
     invoke LoadIconW, [instance], 1
     mov [window_class.hIcon], rax
     mov [window_class.hIconSm], rax
@@ -123,6 +146,8 @@ start:
     mov [heading_font], rax
     invoke CreateFontW, -15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, icon_face
     mov [icon_font], rax
+    invoke CreateFontW, -12, 7, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, id_face
+    mov [id_font], rax
     invoke CreateFontW, -30, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, icon_face
     mov [stage_icon_font], rax
     invoke CreateSolidBrush, BACKGROUND
@@ -133,7 +158,7 @@ start:
     mov [card_brush], rax
     invoke CreateSolidBrush, SELF_TILE
     mov [self_brush], rax
-    invoke CreateSolidBrush, 59395Ah
+    invoke CreateSolidBrush, 49432Bh
     mov [stage_outer_brush], rax
     invoke CreateSolidBrush, OUTLINE
     mov [outline_brush], rax
@@ -172,6 +197,16 @@ start:
     test eax, eax
     js failed
     jz .finished
+    cmp [msg.message], WM_KEYDOWN
+    jne .dialog
+    cmp [msg.wParam], VK_RETURN
+    jne .dialog
+    invoke GetFocus
+    cmp rax, [chat_input]
+    jne .dialog
+    call chat_submit
+    jmp .messages
+.dialog:
     invoke IsDialogMessageW, [main_window], msg
     test eax, eax
     jnz .messages
@@ -194,6 +229,7 @@ start:
     invoke DeleteObject, [danger_brush]
     invoke DeleteObject, [field_brush]
     invoke DeleteObject, [caution_brush]
+    invoke DeleteObject, [id_font]
     invoke DeleteObject, [icon_font]
     invoke DeleteObject, [stage_icon_font]
     invoke DeleteObject, [window_class.hbrBackground]
@@ -211,6 +247,8 @@ start:
 @@:
     invoke ExitProcess, 0
 failed:
+    invoke GetLastError
+    log_error log_app_start, eax
     invoke MessageBoxW, 0, start_error, window_title, MB_ICONERROR
     invoke ExitProcess, 1
 
@@ -219,6 +257,12 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov [event], rdx
     mov [wparam], r8
     mov [lparam], r9
+    cmp edx, WM_LBUTTONDOWN
+    je .slider_begin
+    cmp edx, WM_MOUSEMOVE
+    je .slider_move
+    cmp edx, WM_LBUTTONUP
+    je .slider_end
     cmp edx, WM_CREATE
     je .create
     cmp edx, WM_COMMAND
@@ -229,6 +273,8 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     je .color
     cmp edx, WM_ERASEBKGND
     je .background_handled
+    cmp edx, 318h ; WM_PRINTCLIENT
+    je .print_client
     cmp edx, WM_PAINT
     je .paint
     cmp edx, WM_DRAWITEM
@@ -245,37 +291,48 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .create:
     invoke DwmSetWindowAttribute, [hwnd], 20, dark_mode, 4
     invoke DwmSetWindowAttribute, [hwnd], 35, title_color, 4
-    control static_class, own_label, SS_LEFT, 737, 148, 262, 24, 0, own_caption
-    control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL or ES_READONLY, 737, 174, 157, 29, ID_OWN_EDIT, own_edit
-    control button_class, own_copy_label, WS_TABSTOP or BS_OWNERDRAW, 903, 174, 96, 29, ID_COPY_OWN, own_copy_button
+    control button_class, volume_down_label, WS_TABSTOP or BS_OWNERDRAW, 737, 602, 32, 32, ID_VOLUME_DOWN, volume_down
+    control button_class, volume_up_label, WS_TABSTOP or BS_OWNERDRAW, 967, 602, 32, 32, ID_VOLUME_UP, volume_up
+    control static_class, own_label, SS_LEFT, 737, 149, 151, 24, 0, own_caption
+    control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL or ES_READONLY, 737, 177, 262, 26, ID_OWN_EDIT, own_edit
+    control button_class, own_copy_label, WS_TABSTOP or BS_OWNERDRAW, 898, 143, 101, 28, ID_COPY_OWN, own_copy_button
     control static_class, id_label, SS_LEFT, 737, 217, 262, 24, 0, peer_label
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 737, 243, 262, 29, ID_PEER_EDIT, peer_edit
+    invoke SendMessageW, [own_edit], WM_SETFONT, [id_font], 0
+    invoke SendMessageW, [peer_edit], WM_SETFONT, [id_font], 0
     control button_class, paste_label, WS_TABSTOP or BS_OWNERDRAW, 737, 281, 125, 32, ID_PASTE, 0
     control button_class, copy_label, WS_TABSTOP or BS_OWNERDRAW, 874, 281, 125, 32, ID_COPY, 0
     control button_class, save_label, WS_TABSTOP or BS_OWNERDRAW, 737, 322, 262, 34, ID_SAVE, 0
     control static_class, help_label, SS_LEFT, 746, 385, 244, 62, 0, status_label
     control button_class, donate_label, WS_TABSTOP or BS_OWNERDRAW, 737, 470, 126, 33, ID_DONATE, 0
     control button_class, stun_label, WS_TABSTOP or BS_OWNERDRAW, 872, 470, 127, 33, ID_STUN, stun_button
-    control button_class, sound_label, WS_TABSTOP or BS_OWNERDRAW, 308, 511, 105, 35, ID_SOUND, 0
-    control button_class, mixer_label, WS_TABSTOP or BS_OWNERDRAW, 422, 511, 106, 35, ID_MIXER, 0
-    control button_class, share_label, WS_DISABLED or BS_OWNERDRAW, 537, 511, 148, 35, ID_SHARE, 0
+    control button_class, share_label, WS_DISABLED or WS_TABSTOP or BS_OWNERDRAW, 450, 511, 94, 35, ID_SCREEN, screen_button
+    control button_class, chat_label, WS_DISABLED or WS_TABSTOP or BS_OWNERDRAW, 550, 511, 135, 35, ID_CHAT, chat_button
+    control edit_class, empty, ES_MULTILINE or ES_READONLY or ES_AUTOVSCROLL or WS_VSCROLL or WS_TABSTOP, 48, 162, 628, 263, ID_CHAT_HISTORY, chat_history
+    control edit_class, empty, ES_AUTOHSCROLL or WS_TABSTOP or WS_BORDER, 48, 440, 480, 36, ID_CHAT_INPUT, chat_input
+    control button_class, send_label, WS_TABSTOP or BS_OWNERDRAW, 537, 440, 139, 36, ID_CHAT_SEND, chat_send_button
+    invoke SendMessageW, [chat_input], EM_SETLIMITTEXT, CHAT_LIMIT, 0
+    invoke ShowWindow, [chat_input], 0
+    invoke ShowWindow, [chat_history], 0
+    invoke ShowWindow, [chat_send_button], 0
     control button_class, settings_label, WS_TABSTOP or BS_OWNERDRAW, 841, 45, 176, 36, ID_SETTINGS, settings_button
     control static_class, nick_label, SS_LEFT, 45, 579, 125, 25, 0, nick_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 181, 573, 350, 31, 0, nick_edit
-    control button_class, nick_save_label, WS_TABSTOP or BS_OWNERDRAW, 541, 573, 160, 32, ID_SAVE_NICK, 0
+    control button_class, nick_save_label, WS_TABSTOP or BS_OWNERDRAW, 541, 573, 144, 32, ID_SAVE_NICK, 0
     control button_class, mic_test_label, WS_TABSTOP or BS_OWNERDRAW, 41, 631, 179, 33, ID_MIC_TEST, mic_test_button
-    control button_class, mic_mute_label, WS_TABSTOP or BS_OWNERDRAW, 228, 631, 173, 33, ID_MIC_MUTE, mic_mute_button
-    control static_class, mic_idle_label, SS_LEFT, 415, 637, 273, 24, ID_MIC_STATUS, mic_status
-    control button_class, audio_call_label, WS_TABSTOP or BS_OWNERDRAW, 41, 673, 153, 35, ID_AUDIO_CALL, voice_call_button
-    control button_class, video_call_label, WS_TABSTOP or BS_OWNERDRAW, 205, 673, 153, 35, ID_VIDEO_CALL, video_call_button
-    control button_class, camera_label, WS_DISABLED or BS_OWNERDRAW, 369, 673, 153, 35, ID_CAMERA, video_camera_button
-    control button_class, hangup_label, WS_DISABLED or BS_OWNERDRAW, 533, 673, 153, 35, ID_HANGUP, voice_end_button
+    control button_class, mic_mute_label, WS_TABSTOP or BS_OWNERDRAW, 171, 511, 147, 35, ID_MIC_MUTE, mic_mute_button
+    control static_class, mic_idle_label, SS_LEFT, 239, 637, 443, 24, ID_MIC_STATUS, mic_status
+    control button_class, audio_call_label, WS_TABSTOP or BS_OWNERDRAW, 41, 673, 205, 35, ID_AUDIO_CALL, voice_call_button
+    control button_class, video_call_label, WS_TABSTOP or BS_OWNERDRAW, 255, 673, 205, 35, ID_VIDEO_CALL, video_call_button
+    control button_class, camera_label, WS_DISABLED or BS_OWNERDRAW, 324, 511, 120, 35, ID_CAMERA, video_camera_button
+    control button_class, hangup_label, WS_DISABLED or BS_OWNERDRAW, 469, 673, 216, 35, ID_HANGUP, voice_end_button
     control static_class, voice_ip_label, SS_LEFT, 737, 544, 262, 22, 0, voice_ip_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 737, 566, 262, 27, ID_VOICE_IP, voice_ip_edit
     control static_class, voice_local_label, SS_LEFT, 737, 595, 125, 21, 0, voice_local_caption
     control static_class, voice_remote_label, SS_LEFT, 874, 595, 125, 21, 0, voice_remote_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_NUMBER, 737, 615, 125, 25, ID_VOICE_LOCAL, voice_local_edit
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_NUMBER, 874, 615, 125, 25, ID_VOICE_REMOTE, voice_remote_edit
+
     control static_class, voice_key_label, SS_LEFT, 737, 641, 262, 20, ID_KEY_CAPTION, voice_key_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 737, 659, 133, 26, ID_VOICE_KEY, voice_key_edit
     control button_class, voice_generate_label, WS_TABSTOP or BS_OWNERDRAW, 875, 659, 124, 26, ID_VOICE_GENERATE, voice_generate_button
@@ -285,11 +342,26 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetWindowTextW, [voice_key_caption], qword [voice_key_label+rax*8]
     invoke SetWindowTextW, [voice_local_edit], voice_default_port
     invoke SetWindowTextW, [voice_remote_edit], voice_default_port
-    invoke SendMessageW, [voice_ip_edit], EM_SETLIMITTEXT, 15, 0
+    invoke SendMessageW, [voice_ip_edit], EM_SETLIMITTEXT, 21, 0
     invoke SendMessageW, [voice_local_edit], EM_SETLIMITTEXT, 5, 0
     invoke SendMessageW, [voice_remote_edit], EM_SETLIMITTEXT, 5, 0
     invoke SendMessageW, [nick_edit], EM_SETLIMITTEXT, 32, 0
     call load_profile
+    invoke RegGetValueW, CURRENT_USER, settings_path, volume_value, 10h, 0, playback_volume, volume_bytes
+    cmp [playback_volume], 100
+    jbe @f
+    mov [playback_volume], 100
+@@:
+    invoke RegGetValueW, CURRENT_USER, settings_path, relay_value, 8, 0, saved_relay, saved_relay_bytes
+    test eax, eax
+    jnz .clear_saved_relay
+    cmp [saved_relay_bytes], 16
+    je .route_ready
+.clear_saved_relay:
+    mov word [saved_relay], 0
+.route_ready:
+    fastcall show_route_controls, [hwnd]
+    call render_volume
     invoke SetWindowTextW, [nick_edit], nickname
     call ensure_local_id
     test eax, eax
@@ -297,6 +369,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetWindowTextW, [own_edit], local_id
     jmp .load_peer
 .identity_error:
+    log_error log_identity, 0
     invoke EnableWindow, [own_copy_button], 0
     status own_error
 .load_peer:
@@ -312,9 +385,14 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .background_handled:
     mov eax, 1
     ret
+.print_client:
+    mov rsi, [wparam]
+    invoke SaveDC, rsi
+    jmp .paint_content
 .paint:
     invoke BeginPaint, [hwnd], paint_state
     mov rsi, rax
+.paint_content:
     invoke GdiGradientFill, rsi, window_gradient, 2, gradient_edges, 1, 0
     invoke GetStockObject, 8
     invoke SelectObject, rsi, rax
@@ -337,6 +415,8 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke GdiGradientFill, rsi, stage_gradient, 2, gradient_edges, 1, 1
     invoke RestoreDC, rsi, ebx
     invoke DeleteObject, rdi
+    cmp [chat_visible], 0
+    jne .stage_chrome
     cmp [video_remote_visible], 0
     je .stage_pattern
     invoke StretchDIBits, rsi, 104, 108, 520, 390, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, video_remote_pixels, video_display_format, 0, 00CC0020h
@@ -346,7 +426,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .pattern_row:
     mov edi, 60
 .pattern_dot:
-    invoke SetPixelV, rsi, edi, ebx, 64476Bh
+    invoke SetPixelV, rsi, edi, ebx, 49432Ch
     add edi, 27
     cmp edi, 680
     jb .pattern_dot
@@ -374,7 +454,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetTextColor, rsi, ACCENT
     paint_label stage_camera_icon, 327, 202, 400, 275, DT_CENTER or DT_VCENTER
 .stage_chrome:
-    invoke DrawIconEx, rsi, 24, 14, [window_class.hIcon], 24, 24, 0, 0, 3
+    invoke DrawIconEx, rsi, 24, 9, [window_class.hIcon], 34, 34, 0, 0, 3
     paint_box card_brush, 43, 117, 190, 150, 13
     cmp [voice_connected], 0
     jne .live_dot
@@ -391,14 +471,44 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SelectObject, rsi, [body_font]
     invoke SetBkMode, rsi, TRANSPARENT
     invoke SetTextColor, rsi, ACCENT
-    paint_label heading, 57, 18, 650, 40, DT_LEFT
+    paint_label heading, 68, 18, 650, 40, DT_LEFT
     invoke SelectObject, rsi, [section_font]
     paint_label panel_heading, 737, 115, 998, 146, DT_LEFT
-    paint_label route_heading, 737, 523, 998, 544, DT_LEFT
+    cmp [route_visible], 0
+    jne .advanced_heading
+    paint_label audio_panel_heading, 737, 523, 998, 545, DT_LEFT
+    invoke SelectObject, rsi, [body_font]
+    invoke SetTextColor, rsi, FOREGROUND
+    paint_label volume_label, 737, 548, 930, 572, DT_LEFT
+    invoke SetTextColor, rsi, MUTED
+    paint_label volume_device_label, 737, 574, 998, 597, DT_LEFT
+    invoke SetTextColor, rsi, FOREGROUND
+    paint_label volume_display_label, 930, 548, 998, 572, DT_RIGHT or DT_VCENTER
+    paint_box outline_brush, 781, 615, 956, 621, 6
+    imul eax, [playback_volume], 174
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    lea edi, [rax+781]
+    paint_box mint_brush, 781, 615, edi, 621, 6
+    invoke SelectObject, rsi, [accent_brush]
+    lea eax, [rdi-7]
+    add edi, 8
+    invoke RoundRect, rsi, eax, 611, edi, 626, 15, 15
+    jmp .panel_heading_done
+.advanced_heading:
+    paint_label route_heading, 737, 523, 998, 545, DT_LEFT
+.panel_heading_done:
     invoke SetTextColor, rsi, FOREGROUND
     invoke SelectObject, rsi, [heading_font]
     paint_label preview_label, 24, 46, 680, 90, DT_LEFT
     invoke SelectObject, rsi, [body_font]
+    cmp [chat_visible], 0
+    je .peer_header
+    paint_label chat_label, 55, 125, 185, 151, DT_LEFT
+    jmp .stage_footer
+.peer_header:
     paint_label peer_caption, 55, 125, 185, 151, DT_LEFT
     paint_box field_brush, 550, 456, 667, 481, 10
     cmp [nick_hidden], 0
@@ -428,20 +538,25 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     jne .footer_reconnecting
     cmp [voice_socket], -1
     jne .footer_pending
-    paint_label footer_ready, 62, 516, 298, 542, DT_LEFT or DT_VCENTER
+    paint_label footer_ready, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
     jmp .end_paint
 .footer_live:
     invoke SetTextColor, rsi, MINT
-    paint_label footer_live, 62, 516, 298, 542, DT_LEFT or DT_VCENTER
+    paint_label footer_live, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
     jmp .end_paint
 .footer_reconnecting:
     invoke SetTextColor, rsi, CAUTION
-    paint_label footer_reconnecting, 62, 516, 298, 542, DT_LEFT or DT_VCENTER
+    paint_label footer_reconnecting, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
     jmp .end_paint
 .footer_pending:
     invoke SetTextColor, rsi, CAUTION
-    paint_label footer_pending, 62, 516, 298, 542, DT_LEFT or DT_VCENTER
+    paint_label footer_pending, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
 .end_paint:
+    cmp [event], 318h
+    jne @f
+    invoke RestoreDC, rsi, -1
+    jmp .done
+@@:
     invoke EndPaint, [hwnd], paint_state
     jmp .done
 .draw_button:
@@ -466,12 +581,24 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     test dword [rbx+16], 1
     jnz .pressed_button
     mov ecx, [rbx+4]
+    cmp ecx, ID_CHAT_SEND
+    je .primary_button
+    cmp ecx, ID_CHAT
+    jne @f
+    cmp [chat_unread], 0
+    jne .primary_button
+@@:
     cmp ecx, ID_VIDEO_CALL
     je .primary_button
     cmp ecx, ID_AUDIO_CALL
     je .audio_button
     cmp ecx, ID_HANGUP
     je .danger_button
+    cmp ecx, ID_SCREEN
+    jne @f
+    cmp [screen_active], 0
+    jne .danger_button
+@@:
     cmp ecx, ID_MIC_MUTE
     jne .camera_face
     cmp [mic_muted], 0
@@ -498,7 +625,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov rax, [disabled_brush]
 .button_bg:
     invoke SelectObject, rsi, rax
-    invoke RoundRect, rsi, dword [rbx+40], dword [rbx+44], dword [rbx+48], dword [rbx+52], 12, 12
+    invoke RoundRect, rsi, dword [rbx+40], dword [rbx+44], dword [rbx+48], dword [rbx+52], 18, 18
     invoke SelectObject, rsi, [body_font]
     invoke SetBkMode, rsi, TRANSPARENT
     mov eax, FOREGROUND
@@ -510,6 +637,13 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     test dword [rbx+16], 1
     jnz .button_text
     mov ecx, [rbx+4]
+    cmp ecx, ID_CHAT_SEND
+    je .button_ink
+    cmp ecx, ID_CHAT
+    jne @f
+    cmp [chat_unread], 0
+    jne .button_ink
+@@:
     cmp ecx, ID_VIDEO_CALL
     je .button_ink
     cmp ecx, ID_AUDIO_CALL
@@ -523,12 +657,30 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .button_text:
     invoke SetTextColor, rsi, eax
     mov eax, [rbx+4]
+    cmp eax, ID_SCREEN
+    jne @f
+    mov ax, 0E7F4h
+    cmp [screen_active], 0
+    je .glyph_ready
+    mov ax, 0E71Ah
+    jmp .glyph_ready
+@@:
+    cmp eax, ID_CHAT_SEND
+    jne @f
+    mov ax, 0E724h
+    jmp .glyph_ready
+@@:
     sub eax, ID_PASTE
-    cmp eax, ID_UPDATE_CHECK
-    je .update_check
     cmp eax, ID_VOICE_GENERATE - ID_PASTE
     ja .plain_text
     mov ax, [button_icons+rax*2]
+    cmp dword [rbx+4], ID_CHAT
+    jne @f
+    cmp [chat_visible], 0
+    je .glyph_ready
+    mov ax, 0E72Bh
+    jmp .glyph_ready
+@@:
     cmp dword [rbx+4], ID_MIC_MUTE
     jne .glyph_ready
     cmp [mic_muted], 0
@@ -576,6 +728,22 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     ret
 .command:
     movzx eax, word [wparam]
+    cmp eax, ID_SCREEN
+    je .screen
+    cmp eax, ID_CHAT
+    je .toggle_chat
+    cmp eax, ID_CHAT_SEND
+    je .submit_chat
+    cmp eax, ID_ERROR_LOG
+    je .error_log
+    cmp eax, ID_ROUTE_SETTINGS
+    je .route_settings
+    cmp eax, ID_FORGET_RELAY
+    je .forget_relay
+    cmp eax, ID_VOLUME_DOWN
+    je .volume_down
+    cmp eax, ID_VOLUME_UP
+    je .volume_up
     cmp eax, ID_PASTE
     je .paste
     cmp eax, ID_SAVE
@@ -586,10 +754,6 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     je .copy_own
     cmp eax, ID_STUN
     je .stun
-    cmp eax, ID_SOUND
-    je .sound
-    cmp eax, ID_MIXER
-    je .mixer
     cmp eax, ID_SETTINGS
     je .settings
     cmp eax, ID_AVATAR
@@ -626,6 +790,96 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     cmp rax, 32
     ja .done
     status donate_error
+    jmp .done
+.screen:
+    fastcall screen_toggle, [hwnd]
+    jmp .done
+.toggle_chat:
+    mov [chat_unread], 0
+    xor [chat_visible], 1
+    call chat_show
+    cmp [chat_visible], 0
+    je .done
+    invoke SetFocus, [chat_input]
+    jmp .done
+.submit_chat:
+    call chat_submit
+    jmp .done
+.route_settings:
+    xor [route_visible], 1
+    fastcall show_route_controls, [hwnd]
+    jmp .done
+.forget_relay:
+    cmp [voice_socket], -1
+    jne .done
+    mov word [saved_relay], 0
+    invoke RegDeleteKeyValueW, CURRENT_USER, settings_path, relay_value
+    jmp .done
+.slider_begin:
+    cmp [route_visible], 0
+    jne .default
+    movzx eax, word [lparam]
+    sub eax, 773
+    cmp eax, 190
+    ja .default
+    movzx eax, word [lparam+2]
+    sub eax, 602
+    cmp eax, 32
+    ja .default
+    invoke SetCapture, [hwnd]
+.slider_move:
+    test [wparam], 1
+    jz .default
+    invoke GetCapture
+    cmp rax, [hwnd]
+    jne .default
+    cmp [route_visible], 0
+    jne .slider_end
+    movsx eax, word [lparam]
+    sub eax, 781
+    jge @f
+    xor eax, eax
+@@:
+    imul eax, 100
+    add eax, 87
+    xor edx, edx
+    mov ecx, 174
+    div ecx
+    cmp eax, 100
+    jbe @f
+    mov eax, 100
+@@:
+    cmp eax, [playback_volume]
+    je .done
+    mov [playback_volume], eax
+    call render_volume
+    jmp .done
+.slider_end:
+    invoke GetCapture
+    cmp rax, [hwnd]
+    jne .default
+    invoke ReleaseCapture
+    jmp .store_volume
+.volume_down:
+    mov eax, [playback_volume]
+    sub eax, 10
+    jnc .set_volume
+    xor eax, eax
+    jmp .set_volume
+.volume_up:
+    mov eax, [playback_volume]
+    add eax, 10
+    cmp eax, 100
+    jbe .set_volume
+    mov eax, 100
+.set_volume:
+    mov [playback_volume], eax
+.store_volume:
+    invoke RegSetKeyValueW, CURRENT_USER, settings_path, volume_value, 4, playback_volume, 4
+    call render_volume
+    jmp .done
+.error_log:
+    fastcall log_open, [hwnd]
     jmp .done
 .update_check:
     fastcall update_launch, 1
@@ -701,17 +955,6 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .show_mic:
     call render_mic
     jmp .done
-.sound:
-    lea rdi, [sound_uri]
-    jmp .open_settings
-.mixer:
-    lea rdi, [mixer_uri]
-.open_settings:
-    invoke ShellExecuteW, [hwnd], 0, rdi, 0, 0, SW_SHOWNORMAL
-    cmp rax, 32
-    ja .done
-    status sound_error
-    jmp .done
 .settings:
     invoke CreatePopupMenu
     test rax, rax
@@ -725,13 +968,6 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov eax, [ui_language]
     add eax, ID_RUSSIAN
     invoke CheckMenuRadioItem, rbx, ID_RUSSIAN, ID_ENGLISH, eax, 0
-    invoke AppendMenuW, rbx, 800h, 0, 0
-    mov eax, [ui_language]
-    mov r9, [sound_label+rax*8]
-    invoke AppendMenuW, rbx, 0, ID_SOUND, r9
-    mov eax, [ui_language]
-    mov r9, [mixer_label+rax*8]
-    invoke AppendMenuW, rbx, 0, ID_MIXER, r9
     invoke AppendMenuW, rbx, 800h, 0, 0
     mov eax, [ui_language]
     mov r9, [avatar_pick_label+rax*8]
@@ -751,6 +987,23 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov eax, [ui_language]
     mov r9, [update_menu_label+rax*8]
     invoke AppendMenuW, rbx, 0, ID_UPDATE_CHECK, r9
+    mov eax, [ui_language]
+    mov r9, [log_menu_label+rax*8]
+    invoke AppendMenuW, rbx, 0, ID_ERROR_LOG, r9
+    mov eax, [ui_language]
+    mov r9, [route_menu_label+rax*8]
+    xor edx, edx
+    cmp [route_visible], 0
+    je @f
+    mov edx, 8
+@@:
+    invoke AppendMenuW, rbx, edx, ID_ROUTE_SETTINGS, r9
+    cmp word [saved_relay], 2
+    jne @f
+    mov eax, [ui_language]
+    mov r9, [relay_forget_label+rax*8]
+    invoke AppendMenuW, rbx, 0, ID_FORGET_RELAY, r9
+@@:
     invoke GetWindowRect, [settings_button], menu_rect
     invoke TrackPopupMenu, rbx, 100h or 80h or 8, [menu_rect.right], [menu_rect.bottom], 0, [hwnd], 0
     mov esi, eax
@@ -824,6 +1077,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetWindowTextW, [voice_remote_caption], qword [voice_remote_label+rax*8]
     mov eax, [ui_language]
     invoke SetWindowTextW, [voice_key_caption], qword [voice_key_label+rax*8]
+    call render_volume
     call render_status
     fastcall voice_render, [hwnd]
     invoke InvalidateRect, [hwnd], 0, 1
@@ -837,7 +1091,11 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     status stun_waiting
     invoke CreateThread, 0, 0, stun_probe, [hwnd], 0, 0
     test rax, rax
-    jz .stun_done
+    jnz .stun_started
+    invoke GetLastError
+    log_error log_stun_thread, eax
+    jmp .stun_done
+.stun_started:
     invoke CloseHandle, rax
     jmp .done
 .stun_done:
@@ -845,7 +1103,10 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     cmp [event], WM_STUN_DONE
     jne @f
     cmp [wparam], 1
-    jne @f
+    je .stun_ok
+    log_error log_stun_failed, dword [lparam]
+    jmp @f
+.stun_ok:
     lea rbx, [stun_result_label]
 @@:
     mov [current_status], rbx
@@ -912,12 +1173,15 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     status own_not_peer
     jmp .done
 .save_failed:
+    log_error log_contact_save, eax
     status save_error
     jmp .done
 .color:
     mov rbx, [lparam]
     invoke SetTextColor, [wparam], FOREGROUND
     cmp [event], WM_CTLCOLOREDIT
+    je .field_color
+    cmp rbx, [chat_history]
     je .field_color
     cmp rbx, [own_edit]
     je .field_color
@@ -979,17 +1243,61 @@ proc render_status
     ret
 endp
 
+include 'log.inc'
 include 'stun.inc'
 include 'profile.inc'
 include 'identity.inc'
 include 'audio.inc'
 include 'voice.inc'
+include 'chat.inc'
+include 'screen.inc'
 include 'voice-crypto.inc'
 include 'discovery.inc'
 include 'video.inc'
 include 'update.inc'
+include 'relay.inc'
+include 'call-settings.inc'
 
 section '.data' data readable writeable
+log_ready db 0
+log_environment du 'LOCALAPPDATA',0
+log_directory du '\EvilFox',0
+log_filename du '\errors.log',0
+log_notepad du '\notepad.exe',0
+log_open_format du '"%s"',0
+log_format db '%04u-%02u-%02uT%02u:%02u:%02uZ %s code=0x%08X',13,10,0
+log_app_start db 'app.start',0
+log_control_creation db 'app.control_creation_id',0
+log_identity db 'profile.identity',0
+log_contact_save db 'profile.save_contact',0
+log_socket_start db 'network.winsock_start',0
+log_socket_open db 'network.socket_open',0
+log_socket_bind db 'network.bind',0
+log_socket_connect db 'network.connect',0
+log_socket_mode db 'network.nonblocking',0
+log_discovery db 'network.discovery',0
+log_address db 'call.invalid_endpoint',0
+log_peer_id db 'call.invalid_peer_id',0
+log_key_format db 'call.invalid_key_format',0
+log_cng db 'call.crypto_init',0
+log_call_timer db 'call.timer',0
+log_call_lost db 'call.connection_lost',0
+log_call_timeout db 'call.connection_timeout',0
+log_discovery_timeout db 'network.discovery_timeout',0
+log_relay_timeout db 'relay.no_response',0
+log_relay_peer db 'relay.peer_timeout',0
+log_playback db 'audio.playback_init',0
+log_playback_write db 'audio.playback_write',0
+log_capture db 'audio.capture_init',0
+log_capture_write db 'audio.capture_requeue',0
+log_mic_timer db 'audio.test_timer',0
+log_camera db 'video.camera_unavailable',0
+log_camera_frames db 'video.frames_unavailable',0
+log_stun_thread db 'stun.worker_start',0
+log_stun_failed db 'stun.failed',0
+log_update_launch db 'update.launch',0
+bilingual log_menu_label, 'Открыть журнал ошибок', 'Open error log'
+bilingual log_missing_label, 'Журнал ошибок пуст или недоступен.', 'The error log is empty or unavailable.'
 update_script file 'update.ps1'
 update_script_end:
 align 8
@@ -1068,7 +1376,7 @@ video_remote_pixels rb VIDEO_BYTES
 bilingual video_remote_label, 'Видео собеседника', 'Incoming video'
 bilingual video_live_label, 'Камера включена. Идёт видеозвонок.', 'Camera is on. Video call is active.'
 bilingual video_error_label, 'Камера недоступна. Аудиозвонок продолжается.', 'Camera unavailable. The audio call continues.'
-bilingual video_mute_label, 'Выкл. камеру', 'Camera off'
+bilingual video_mute_label, 'Выкл. видео', 'Video off'
 voice_key_caption dq 0
 voice_key_edit dq 0
 voice_generate_button dq 0
@@ -1095,12 +1403,40 @@ voice_wire_tx rb VOICE_ENVELOPE+VOICE_AUDIO_BYTES
 voice_wire_rx rb VOICE_ENVELOPE+VOICE_AUDIO_BYTES+1
 voice_call_button dq 0
 voice_end_button dq 0
+route_controls:
 voice_ip_edit dq 0
 voice_local_edit dq 0
 voice_remote_edit dq 0
 voice_ip_caption dq 0
 voice_local_caption dq 0
 voice_remote_caption dq 0
+route_controls_end:
+volume_down dq 0
+volume_up dq 0
+audio_controls_end:
+audio_route_rect RECT 730, 518, 1005, 644
+route_visible dd 0
+playback_volume dd 100
+volume_bytes dd 4
+align 2
+volume_display_label dq volume_text, volume_text
+volume_text rw 12
+volume_format du '%u%%',0
+volume_value du 'PlaybackVolume',0
+relay_value du 'RelayEndpoint',0
+saved_relay rb 16
+saved_relay_bytes dd 16
+voice_auto_relay db 0
+voice_explicit_relay db 0
+voice_auto_at dq 0
+align 2
+bilingual audio_panel_heading, 'Звук в EvilFox', 'EvilFox audio'
+bilingual volume_label, 'Громкость собеседника', 'Call volume'
+bilingual volume_device_label, 'Автовыбор гарнитуры', 'Automatic headset selection'
+bilingual volume_down_label, '−', '−'
+bilingual volume_up_label, '+', '+'
+bilingual route_menu_label, 'Расширенные настройки сети', 'Advanced network settings'
+bilingual relay_forget_label, 'Забыть сохранённый ретранслятор', 'Forget saved relay'
 voice_status dq 0
 voice_state dq voice_idle_label
 voice_socket dq -1
@@ -1111,6 +1447,7 @@ voice_out dq 0
 voice_input_next dq 0
 voice_wsa_open db 0
 voice_connected db 0
+voice_play_error_logged db 0
 voice_by_id db 0
 voice_route_ready db 0
 align 8
@@ -1130,7 +1467,7 @@ discovery_tx dd DISCOVERY_MAGIC
              rb DISCOVERY_BYTES-4
 discovery_rx rb DISCOVERY_BYTES
 bilingual voice_discovery_label, 'Ищем собеседника по EvilFox ID в локальной сети…', 'Looking for the EvilFox ID on the local network…'
-bilingual voice_id_error_label, 'Введите EvilFox ID собеседника или его IPv4.', 'Enter the other person’s EvilFox ID or IPv4.'
+bilingual voice_id_error_label, 'Добавьте ID собеседника или настройте ретранслятор.', 'Add a peer ID or configure a relay.'
 voice_reconnecting db 0
 voice_local dw 2, 0
             dd 0
@@ -1138,12 +1475,25 @@ voice_local dw 2, 0
 voice_remote dw 2, 0
              dd 0
              dq 0
+voice_bound rb 16
+voice_bound_size dd 16
 voice_port_valid dd 0
 voice_nonblock dd 1
 voice_false dd 0
 voice_ioctl_bytes dd 0
 voice_default_port du '45671', 0
-voice_ip_text rw 16
+voice_ip_text rw 22
+voice_via_relay db 0
+relay_prefix du 'relay:'
+relay_domain db 'EvilFox UDP relay room v1'
+relay_domain_bytes = $ - relay_domain
+align 8
+relay_next dq 0
+relay_join db 'EFR1'
+relay_room rb 32
+relay_session dq 0
+relay_cookie rb 16
+relay_join_bytes = $ - relay_join
 voice_wsa rb 512
 voice_hello dd VOICE_MAGIC
             db VOICE_HELLO
@@ -1151,6 +1501,35 @@ voice_hello dd VOICE_MAGIC
 voice_end dd VOICE_MAGIC
           db VOICE_END
           dq 0
+align 8
+chat_input dq 0
+chat_history dq 0
+chat_button dq 0
+chat_send_button dq 0
+chat_retry dq 0
+chat_last dd 0
+chat_sequence dd 0
+chat_visible dd 0
+chat_unread dd 0
+chat_pending db 0
+chat_attempts db 0
+chat_newline du 13,10,0
+bilingual chat_label, 'Чат', 'Chat'
+bilingual back_label, 'К звонку', 'Back to call'
+bilingual send_label, 'Отправить', 'Send'
+bilingual sending_label, 'Отправка…', 'Sending…'
+bilingual chat_new, 'Сообщение', 'New message'
+bilingual chat_me, 'Вы  ·  ', 'You  ·  '
+bilingual chat_peer, 'Собеседник  ·  ', 'Peer  ·  '
+bilingual chat_failure, 'Доставка не подтверждена', 'Delivery unconfirmed'
+chat_packet dd VOICE_MAGIC
+            db CHAT_DATA
+            dq 0
+            rb VOICE_BYTES
+chat_ack_packet dd VOICE_MAGIC
+                db CHAT_ACK
+                dq 0
+                rb VOICE_BYTES
 voice_tx dd VOICE_MAGIC
          db 0
          dq 0
@@ -1161,14 +1540,15 @@ voice_input rb VOICE_INPUTS*VOICE_SLOT
 voice_input_end:
 voice_output rb VOICE_OUTPUTS*VOICE_SLOT
 voice_output_end:
-bilingual voice_ip_label, 'IPv4 (пусто для поиска по ID)', 'IPv4 (leave blank to use ID)'
+bilingual voice_ip_label, 'IPv4 / relay:IPv4 / пусто для ID', 'IPv4 / relay:IPv4 / blank for ID'
 bilingual voice_local_label, 'Свой порт', 'Local port'
 bilingual voice_remote_label, 'Удалённый порт', 'Peer port'
 bilingual voice_key_label, 'Общий ключ', 'Shared key'
 bilingual voice_generate_label, 'Создать', 'Generate'
 bilingual voice_key_created_label, 'Ключ создан. Передайте его собеседнику.', 'Key created. Share it with the other person.'
 bilingual voice_key_error_label, 'Введите общий ключ из 32 символов.', 'Enter the 32-character shared key.'
-bilingual voice_idle_label, 'Для звонка используйте один общий ключ.', 'Use the same shared key on both clients.'
+bilingual voice_idle_label, 'Укажите тот же ключ, что у собеседника.', 'Use the same shared key on both clients.'
+bilingual voice_relay_label, 'Ждём собеседника на ретрансляторе…', 'Waiting for the peer on the relay…'
 bilingual voice_wait_label, 'Ждём, пока собеседник нажмёт «Аудиозвонок».', 'Waiting for the other person to start the call.'
 bilingual voice_live_label, 'Аудиозвонок подключён.', 'Voice call connected.'
 bilingual voice_sending_label, 'Микрофон включён', 'Microphone is on'
@@ -1200,15 +1580,15 @@ mic_display rw 80
 mic_samples rb MIC_BUFFER_BYTES
 bilingual mic_test_label, 'Тест микрофона', 'Test microphone'
 bilingual mic_stop_label, 'Остановить тест', 'Stop mic test'
-bilingual mic_mute_label, 'Выкл. микрофон', 'Mute mic'
-bilingual mic_unmute_label, 'Вкл. микрофон', 'Unmute mic'
+bilingual mic_mute_label, 'Выкл. микр.', 'Mute mic'
+bilingual mic_unmute_label, 'Вкл. микр.', 'Unmute mic'
 bilingual mic_idle_label, 'Проверка по запросу', 'Microphone test is idle'
 bilingual mic_muted_label, 'Микрофон выключен', 'Microphone is muted'
 bilingual mic_level_label, 'Уровень микрофона: %u%%', 'Microphone level: %u%%'
 bilingual mic_error_label, 'Микрофон недоступен', 'Microphone unavailable'
 bilingual audio_call_label, 'Аудиозвонок', 'Audio call'
 bilingual video_call_label, 'Видеозвонок', 'Video call'
-bilingual camera_label, 'Вкл. камеру', 'Camera on'
+bilingual camera_label, 'Вкл. видео', 'Video on'
 bilingual hangup_label, 'Завершить', 'Hang up'
 stun_button dq 0
 settings_button dq 0
@@ -1222,21 +1602,21 @@ pressed_brush dq 0
 disabled_brush dq 0
 button_text rw 64
 button_glyph dw 0
-button_icons dw 0E77Fh, 0E74Eh, 0E8C8h, 0EB51h, 0E701h, 0E767h, 0E9E9h
-             dw 0E7F4h, 0E713h, 0, 0, 0, 0, 0E74Eh, 0, 0E8C8h
+button_icons dw 0E77Fh, 0E74Eh, 0E8C8h, 0EB51h, 0E701h, 0, 0
+             dw 0E8BDh, 0E713h, 0, 0, 0, 0, 0E74Eh, 0, 0E8C8h
              dw 0E720h, 0E720h, 0E717h, 0E714h, 0E714h, 0E137h
              dw 0, 0, 0, 0, 0, 0, 0E72Eh
 stage_outer_brush dq 0
 window_gradient:
     dd 0, 0
-    dw 2010h, 1520h, 2A00h, 0
+    dw 1A00h, 2A00h, 2C00h, 0
     dd 1060, 780
-    dw 1110h, 0E20h, 1A00h, 0
+    dw 1000h, 1900h, 1C00h, 0
 stage_gradient:
     dd 32, 107
-    dw 5030h, 2E00h, 5720h, 0
+    dw 1420h, 2920h, 3020h, 0
     dd 693, 501
-    dw 1820h, 1E00h, 3830h, 0
+    dw 2040h, 4540h, 4220h, 0
 stage_camera_icon dq stage_camera_glyph, stage_camera_glyph
 stage_camera_glyph du 0E714h, 0
 gradient_edges dd 0, 1
@@ -1247,8 +1627,8 @@ language_bytes dd 4
 ui_language dd 0
 current_status dq help_label
 buttons dq ID_PASTE, paste_label, ID_COPY, copy_label, ID_SAVE, save_label
-        dq ID_DONATE, donate_label, ID_STUN, stun_label, ID_SOUND, sound_label
-        dq ID_MIXER, mixer_label, ID_SHARE, share_label, ID_SETTINGS, settings_label
+        dq ID_DONATE, donate_label, ID_STUN, stun_label
+        dq ID_CHAT, chat_label, ID_SETTINGS, settings_label
         dq ID_SAVE_NICK, nick_save_label, ID_COPY_OWN, own_copy_label
         dq ID_AUDIO_CALL, audio_call_label, ID_VIDEO_CALL, video_call_label
         dq ID_CAMERA, camera_label, ID_HANGUP, hangup_label
@@ -1300,7 +1680,7 @@ open_file:
     dq 0, 0, 0, 0, 0
     dd 0, 0
 bilingual nick_label, 'Ник', 'Nickname'
-bilingual nick_save_label, 'Сохранить ник', 'Save nickname'
+bilingual nick_save_label, 'Сохранить', 'Save name'
 bilingual nick_hide_label, 'Скрыть ник', 'Hide nickname'
 bilingual nick_saved, 'Ник сохранён на этом компьютере.', 'Nickname saved on this computer.'
 bilingual avatar_pick_label, 'Загрузить аватар', 'Choose avatar'
@@ -1312,7 +1692,7 @@ bilingual profile_error, 'Не удалось сохранить профиль.
 peer_buffer rw 257
 class_name du 'EvilFoxNativeWindow', 0
 window_title du 'EvilFox Video Chat - FASM', 0
-bilingual heading, 'EvilFox Video Chat · 2.1.0', 'EvilFox Video Chat · 2.1.0'
+bilingual heading, 'EvilFox Video Chat · 2.2.0', 'EvilFox Video Chat · 2.2.0'
 bilingual preview_label, 'Комната звонка', 'Call room'
 bilingual id_label, 'ID собеседника', 'Peer ID'
 bilingual panel_heading, 'Собеседник и ID', 'Contact and ID'
@@ -1320,16 +1700,16 @@ bilingual route_heading, 'Маршрут звонка', 'Call route'
 bilingual peer_caption, 'Собеседник', 'Other person'
 bilingual self_caption, 'Вы', 'You'
 bilingual room_label, 'Ожидание собеседника', 'Waiting for the other person'
-bilingual room_note, 'Выберите аудио или видео под комнатой.', 'Choose audio or video below the call room.'
+bilingual room_note, 'Введите ID и выберите аудио или видео.', 'Enter a peer ID and choose audio or video.'
 bilingual footer_ready, 'Готов к звонку', 'Ready to call'
-bilingual footer_live, 'Соединение установлено', 'Connected'
+bilingual footer_live, 'В звонке', 'Connected'
 bilingual footer_pending, 'Подключение…', 'Connecting…'
-bilingual footer_reconnecting, 'Восстанавливаем связь…', 'Reconnecting…'
+bilingual footer_reconnecting, 'Повтор…', 'Retrying…'
 bilingual paste_label, 'Вставить ID', 'Paste ID'
 bilingual save_label, 'Сохранить ID', 'Save ID'
 bilingual copy_label, 'Копировать', 'Copy ID'
 bilingual donate_label, 'Поддержать', 'Support'
-bilingual help_label, 'Здесь можно сохранить один ID собеседника.', 'Save one peer ID on this computer.'
+bilingual help_label, 'Вставьте ID собеседника или поделитесь своим.', 'Paste a contact’s ID or share yours.'
 bilingual saved_label, 'ID сохранён на этом компьютере.', 'Peer ID saved on this computer.'
 bilingual invalid_label, 'Проверьте ID собеседника. Допустимы ID основной версии и ID с префиксом fox-.', 'Check the peer ID. Main client IDs and IDs starting with fox- are accepted.'
 bilingual save_error, 'Не удалось сохранить ID.', 'Could not save the peer ID.'
@@ -1345,16 +1725,22 @@ language_value du 'Language', 0
 russian_choice du 'Русский', 0
 english_choice du 'English', 0
 donation_url du 'https://pay.lava.ru/w/2a8a8410-7fa8-4a5b-9c54-46cef561a2b6/link', 0
-bilingual sound_label, 'Звук', 'Sound'
-bilingual mixer_label, 'Микшер', 'Mixer'
-bilingual share_label, 'Показать экран', 'Share screen'
-sound_uri du 'ms-settings:sound', 0
-mixer_uri du 'ms-settings:apps-volume', 0
-bilingual sound_error, 'Не удалось открыть настройки звука Windows.', 'Could not open Windows audio settings.'
+align 8
+screen_button dq 0
+screen_caption dq 0
+screen_bits dq 0
+screen_active dd 0
+bilingual share_label, 'Экран', 'Screen'
+bilingual screen_stop_label, 'Стоп', 'Stop'
+bilingual screen_question, 'Показать собеседнику весь основной экран, включая уведомления?', 'Share your entire primary screen, including notifications?'
+bilingual screen_live, 'Вы показываете экран', 'Sharing your screen'
+bilingual screen_failure, 'Не удалось получить изображение экрана.', 'Unable to capture the screen.'
 static_class du 'STATIC', 0
 edit_class du 'EDIT', 0
 button_class du 'BUTTON', 0
 face du 'Segoe UI', 0
+id_font dq 0
+id_face du 'Consolas', 0
 icon_face du 'Segoe MDL2 Assets', 0
 bilingual empty, '', ''
 bilingual stun_label, 'Тест UDP', 'UDP test'
@@ -1387,6 +1773,10 @@ winsock_data rb 512
 update_file rw 32768
 update_utf16 rw 12000
 update_command rw UPDATE_COMMAND_CAPACITY
+log_path rw 1024
+log_open_arg rw 1024
+log_editor rw 512
+log_line rb 192
 
 section '.idata' import data readable writeable
 library kernel32, 'KERNEL32.DLL', user32, 'USER32.DLL', gdi32, 'GDI32.DLL', \
@@ -1397,32 +1787,39 @@ import kernel32, GetModuleHandleW, 'GetModuleHandleW', ExitProcess, 'ExitProcess
        CreateMutexW, 'CreateMutexW', WaitForSingleObject, 'WaitForSingleObject', ReleaseMutex, 'ReleaseMutex', lstrcmpW, 'lstrcmpW', GetTickCount64, 'GetTickCount64', \
        GetSystemDirectoryW, 'GetSystemDirectoryW', GetModuleFileNameW, 'GetModuleFileNameW', \
        MultiByteToWideChar, 'MultiByteToWideChar', GetCurrentProcessId, 'GetCurrentProcessId', \
-       SetEnvironmentVariableW, 'SetEnvironmentVariableW', CreateProcessW, 'CreateProcessW'
+       SetEnvironmentVariableW, 'SetEnvironmentVariableW', CreateProcessW, 'CreateProcessW', \
+       GetEnvironmentVariableW, 'GetEnvironmentVariableW', CreateDirectoryW, 'CreateDirectoryW', \
+       GetFileAttributesW, 'GetFileAttributesW', GetLastError, 'GetLastError', GetSystemTime, 'GetSystemTime', \
+       CreateFileW, 'CreateFileW', GetFileSizeEx, 'GetFileSizeEx', SetFilePointer, 'SetFilePointer', \
+       SetEndOfFile, 'SetEndOfFile', WriteFile, 'WriteFile'
 import user32, RegisterClassExW, 'RegisterClassExW', CreateWindowExW, 'CreateWindowExW', ShowWindow, 'ShowWindow', \
        GetMessageW, 'GetMessageW', TranslateMessage, 'TranslateMessage', DispatchMessageW, 'DispatchMessageW', \
        DefWindowProcW, 'DefWindowProcW', LoadCursorW, 'LoadCursorW', SendMessageW, 'SendMessageW', \
        GetWindowTextW, 'GetWindowTextW', SetWindowTextW, 'SetWindowTextW', PostQuitMessage, 'PostQuitMessage', \
        MessageBoxW, 'MessageBoxW', IsDialogMessageW, 'IsDialogMessageW', \
        BeginPaint, 'BeginPaint', EndPaint, 'EndPaint', DrawTextW, 'DrawTextW', \
-       EnableWindow, 'EnableWindow', PostMessageW, 'PostMessageW', wsprintfW, 'wsprintfW', \
+       EnableWindow, 'EnableWindow', PostMessageW, 'PostMessageW', wsprintfW, 'wsprintfW', wsprintfA, 'wsprintfA', \
        FillRect, 'FillRect', InflateRect, 'InflateRect', DrawFocusRect, 'DrawFocusRect', \
        CreatePopupMenu, 'CreatePopupMenu', AppendMenuW, 'AppendMenuW', CheckMenuRadioItem, 'CheckMenuRadioItem', \
        GetWindowRect, 'GetWindowRect', TrackPopupMenu, 'TrackPopupMenu', DestroyMenu, 'DestroyMenu', \
+       SetCapture, 'SetCapture', GetCapture, 'GetCapture', ReleaseCapture, 'ReleaseCapture', \
        GetDlgItem, 'GetDlgItem', InvalidateRect, 'InvalidateRect', LoadIconW, 'LoadIconW', DrawIconEx, 'DrawIconEx', \
-       SetTimer, 'SetTimer', KillTimer, 'KillTimer', GetDlgItemInt, 'GetDlgItemInt', DestroyWindow, 'DestroyWindow'
+       SetTimer, 'SetTimer', KillTimer, 'KillTimer', GetDlgItemInt, 'GetDlgItemInt', DestroyWindow, 'DestroyWindow', SetFocus, 'SetFocus', GetFocus, 'GetFocus', GetDC, 'GetDC', ReleaseDC, 'ReleaseDC', GetSystemMetrics, 'GetSystemMetrics'
 import gdi32, CreateFontW, 'CreateFontW', CreateSolidBrush, 'CreateSolidBrush', DeleteObject, 'DeleteObject', \
        SetTextColor, 'SetTextColor', SetBkColor, 'SetBkColor', SetBkMode, 'SetBkMode', \
        GetStockObject, 'GetStockObject', SelectObject, 'SelectObject', RoundRect, 'RoundRect', \
        SaveDC, 'SaveDC', RestoreDC, 'RestoreDC', CreateRoundRectRgn, 'CreateRoundRectRgn', \
-       SelectClipRgn, 'SelectClipRgn', GdiGradientFill, 'GdiGradientFill', Ellipse, 'Ellipse', StretchDIBits, 'StretchDIBits', SetPixelV, 'SetPixelV'
-import advapi32, RegGetValueW, 'RegGetValueW', RegSetKeyValueW, 'RegSetKeyValueW'
+       SelectClipRgn, 'SelectClipRgn', GdiGradientFill, 'GdiGradientFill', Ellipse, 'Ellipse', StretchDIBits, 'StretchDIBits', SetPixelV, 'SetPixelV', \
+       CreateCompatibleDC, 'CreateCompatibleDC', DeleteDC, 'DeleteDC', CreateDIBSection, 'CreateDIBSection', \
+       StretchBlt, 'StretchBlt', SetStretchBltMode, 'SetStretchBltMode', GdiFlush, 'GdiFlush'
+import advapi32, RegGetValueW, 'RegGetValueW', RegSetKeyValueW, 'RegSetKeyValueW', RegDeleteKeyValueW, 'RegDeleteKeyValueW'
 import shell32, ShellExecuteW, 'ShellExecuteW'
 import dwmapi, DwmSetWindowAttribute, 'DwmSetWindowAttribute'
 import ws2_32, WSAStartup, 'WSAStartup', WSACleanup, 'WSACleanup', GetAddrInfoW, 'GetAddrInfoW', \
        FreeAddrInfoW, 'FreeAddrInfoW', socket, 'socket', setsockopt, 'setsockopt', connect, 'connect', \
        send, 'send', recv, 'recv', closesocket, 'closesocket', InetNtopW, 'InetNtopW', \
-       InetPtonW, 'InetPtonW', bind, 'bind', ioctlsocket, 'ioctlsocket', WSAIoctl, 'WSAIoctl', sendto, 'sendto', recvfrom, 'recvfrom'
-import bcrypt, BCryptGenRandom, 'BCryptGenRandom', BCryptOpenAlgorithmProvider, 'BCryptOpenAlgorithmProvider', \
+       InetPtonW, 'InetPtonW', bind, 'bind', ioctlsocket, 'ioctlsocket', WSAIoctl, 'WSAIoctl', sendto, 'sendto', recvfrom, 'recvfrom', WSAGetLastError, 'WSAGetLastError', getsockname, 'getsockname'
+import bcrypt, BCryptGenRandom, 'BCryptGenRandom', BCryptHash, 'BCryptHash', BCryptOpenAlgorithmProvider, 'BCryptOpenAlgorithmProvider', \
        BCryptSetProperty, 'BCryptSetProperty', BCryptGenerateSymmetricKey, 'BCryptGenerateSymmetricKey', \
        BCryptEncrypt, 'BCryptEncrypt', BCryptDecrypt, 'BCryptDecrypt', BCryptDestroyKey, 'BCryptDestroyKey', \
        BCryptCloseAlgorithmProvider, 'BCryptCloseAlgorithmProvider'
@@ -1451,7 +1848,7 @@ version_data:
     dw version_end-version_data, 52, 0
     du 'VS_VERSION_INFO', 0
     align 4
-    dd 0FEEF04BDh, 10000h, 20001h, 0, 20001h, 0, 3Fh, 0, 40004h, 1, 0, 0, 0
+    dd 0FEEF04BDh, 10000h, 20002h, 0, 20002h, 0, 3Fh, 0, 40004h, 1, 0, 0, 0
 version_strings:
     dw version_strings_end-version_strings, 0, 1
     du 'StringFileInfo', 0
@@ -1464,14 +1861,14 @@ file_version:
     dw file_version_end-file_version, 11, 1
     du 'FileVersion', 0
     align 4
-    du '2.1.0', 0
+    du '2.2.0', 0
 file_version_end:
     align 4
 product_version:
     dw product_version_end-product_version, 11, 1
     du 'ProductVersion', 0
     align 4
-    du '2.1.0', 0
+    du '2.2.0', 0
 product_version_end:
 version_table_end:
 version_strings_end:

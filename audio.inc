@@ -4,7 +4,7 @@ MIC_BUFFER_BYTES = 3200
 proc mic_start, owner
     mov [owner], rcx
     mov [mic_peak], 0
-    invoke waveInOpen, mic_handle, 0FFFFFFFFh, mic_format, 0, 0, 0
+    fastcall open_call_input, mic_handle
     test eax, eax
     jnz .failed
     mov dword [mic_header+24], 0
@@ -19,12 +19,21 @@ proc mic_start, owner
     jnz .cleanup
     invoke SetTimer, [owner], MIC_TIMER, 50, 0
     test rax, rax
-    jz .cleanup
+    jz .timer_error
     mov [mic_state], mic_level_label
     ret
+.timer_error:
+    invoke GetLastError
+    log_error log_mic_timer, eax
+    jmp .close
 .cleanup:
+    log_error log_capture, eax
+.close:
     fastcall mic_stop, [owner]
+    jmp .reset
 .failed:
+    log_error log_capture, eax
+.reset:
     mov [mic_test], 0
     mov [mic_state], mic_error_label
     ret
@@ -54,7 +63,10 @@ proc mic_poll, owner
     jz .done
     mov ecx, dword [mic_header+12]
     cmp ecx, MIC_BUFFER_BYTES
-    ja .failed
+    jbe .valid
+    xor eax, eax
+    jmp .failed
+.valid:
     shr ecx, 1
     xor edx, edx
     lea r8, [mic_samples]
@@ -82,6 +94,7 @@ proc mic_poll, owner
 .done:
     ret
 .failed:
+    log_error log_capture_write, eax
     fastcall mic_stop, [owner]
     mov [mic_test], 0
     mov [mic_state], mic_error_label

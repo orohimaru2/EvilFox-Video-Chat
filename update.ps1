@@ -85,18 +85,40 @@ function Choose-Upgrade($offer) {
     }
 }
 
+function Write-UpdateError([string]$stage, $exception) {
+    try {
+        $path = Join-Path $env:LOCALAPPDATA 'EvilFox\errors.log'
+        $code = $exception.HResult
+        if ($exception.Response -and $exception.Response.StatusCode) {
+            $code = [int]$exception.Response.StatusCode
+        }
+        $entry = [Text.Encoding]::ASCII.GetBytes(('{0:yyyy-MM-ddTHH:mm:ssZ} {1} code=0x{2:X8}' -f [DateTime]::UtcNow, $stage, $code) + "`r`n")
+        $file = [IO.File]::Open($path, 'OpenOrCreate', 'Write', 'Read')
+        try {
+            if ($file.Length -ge 262144) { $file.SetLength(0) }
+            $file.Position = $file.Length
+            $file.Write($entry, 0, $entry.Length)
+        } finally { $file.Dispose() }
+    } catch {
+        # Logging failure must not interrupt the updater.
+    }
+}
+
 function Install-Upgrade($offer, $owner) {
     $nonce = [guid]::NewGuid().ToString('N')
     $incoming = "$hostFile.update-$nonce.exe"
     $backup = "$hostFile.previous-$nonce"
     try {
+        $script:updateStage = 'update.download'
         Invoke-WebRequest -UseBasicParsing -Uri $offer.Url -OutFile $incoming -TimeoutSec 60
+        $script:updateStage = 'update.verify'
         if ((Get-Item -LiteralPath $incoming).Length -ne $offer.Asset.size -or
             (Get-FileHash -LiteralPath $incoming -Algorithm SHA256).Hash -ne $offer.Asset.digest.Substring(7)) {
             throw 'Invalid release asset hash or size'
         }
         $incomingVersion = Read-Version ([Diagnostics.FileVersionInfo]::GetVersionInfo($incoming).ProductVersion)
         if ($incomingVersion -ne $offer.Version) { throw 'Version in EXE differs from the release tag' }
+        $script:updateStage = 'update.replace'
         $owner.WaitForExit()
         # Another copy may have already installed a newer version.
         $nowInstalled = Read-Version ([Diagnostics.FileVersionInfo]::GetVersionInfo($hostFile).ProductVersion)
@@ -120,6 +142,7 @@ function Invoke-Update {
     $mutex = [Threading.Mutex]::new($false, "Local\EvilFoxUpdate-$pathHash")
     $locked = $false
     $installation = $false
+    $script:updateStage = 'update.check'
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { return }
@@ -147,6 +170,7 @@ function Invoke-Update {
             }
         }
     } catch {
+        Write-UpdateError $script:updateStage $_.Exception
         if ($installation) {
             Notice (Local 'Не удалось установить обновление. Попробуйте ещё раз.' 'Could not install the update. Try again.')
         } elseif ($manual) {

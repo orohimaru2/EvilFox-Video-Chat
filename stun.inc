@@ -1,38 +1,47 @@
 ; IPv4 Binding probe. All network work runs on a worker thread.
-proc stun_probe uses rbx, owner
+proc stun_probe uses rbx rsi, owner
+    xor esi, esi
     mov [owner], rcx
     invoke WSAStartup, 0202h, winsock_data
     test eax, eax
-    jnz .failed
+    jnz .startup_error
     invoke BCryptGenRandom, 0, stun_request+8, 12, 2
     test eax, eax
-    jnz .cleanup
+    jnz .setup_error
     invoke GetAddrInfoW, stun_host, stun_service, stun_hints, stun_addresses
     test eax, eax
-    jnz .cleanup
+    jnz .setup_error
     invoke socket, 2, 2, 17
     cmp rax, -1
-    je .release_addresses
+    je .socket_error
     mov rbx, rax
     invoke setsockopt, rbx, 0FFFFh, 1006h, stun_timeout, 4
     test eax, eax
-    jnz .close_socket
+    jnz .connection_error
     mov rax, [stun_addresses]
     invoke connect, rbx, qword [rax+32], 16
     test eax, eax
-    jnz .close_socket
+    jnz .connection_error
     mov [stun_attempts], 2
 .attempt:
     invoke send, rbx, stun_request, 20, 0
     cmp eax, 20
-    jne .close_socket
+    jne .connection_error
     invoke recv, rbx, stun_response, 2048, 0
     cmp eax, 20
-    jl .retry
+    jl .receive_error
     mov ecx, eax
     call stun_parse_response
     test eax, eax
     jnz .address_found
+    xor esi, esi
+    jmp .retry
+.receive_error:
+    xor esi, esi
+    cmp eax, -1
+    jne .retry
+    invoke WSAGetLastError
+    mov esi, eax
 .retry:
     dec [stun_attempts]
     jnz .attempt
@@ -48,14 +57,27 @@ proc stun_probe uses rbx, owner
     invoke PostMessageW, [owner], WM_STUN_DONE, 1, 0
     xor eax, eax
     ret
+.connection_error:
+    invoke WSAGetLastError
+    mov esi, eax
 .close_socket:
     invoke closesocket, rbx
+    jmp .release_addresses
+.socket_error:
+    invoke WSAGetLastError
+    mov esi, eax
 .release_addresses:
     invoke FreeAddrInfoW, [stun_addresses]
+    jmp .cleanup
+.setup_error:
+    mov esi, eax
 .cleanup:
     invoke WSACleanup
+    jmp .failed
+.startup_error:
+    mov esi, eax
 .failed:
-    invoke PostMessageW, [owner], WM_STUN_DONE, 0, 0
+    invoke PostMessageW, [owner], WM_STUN_DONE, 0, esi
     xor eax, eax
     ret
 endp
