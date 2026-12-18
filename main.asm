@@ -129,6 +129,7 @@ start:
     mov [instance], rax
     mov [window_class.hInstance], rax
     call log_init
+    call mf_init
     invoke LoadIconW, [instance], 1
     mov [window_class.hIcon], rax
     mov [window_class.hIconSm], rax
@@ -315,6 +316,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke ShowWindow, [chat_input], 0
     invoke ShowWindow, [chat_history], 0
     invoke ShowWindow, [chat_send_button], 0
+    control button_class, book_title, WS_TABSTOP or BS_OWNERDRAW, 650, 45, 176, 36, ID_BOOK, book_button
     control button_class, settings_label, WS_TABSTOP or BS_OWNERDRAW, 841, 45, 176, 36, ID_SETTINGS, settings_button
     control static_class, nick_label, SS_LEFT, 45, 579, 125, 25, 0, nick_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 181, 573, 350, 31, 0, nick_edit
@@ -324,7 +326,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     control static_class, mic_idle_label, SS_LEFT, 239, 637, 443, 24, ID_MIC_STATUS, mic_status
     control button_class, audio_call_label, WS_TABSTOP or BS_OWNERDRAW, 41, 673, 205, 35, ID_AUDIO_CALL, voice_call_button
     control button_class, video_call_label, WS_TABSTOP or BS_OWNERDRAW, 255, 673, 205, 35, ID_VIDEO_CALL, video_call_button
-    control button_class, camera_label, WS_DISABLED or BS_OWNERDRAW, 324, 511, 120, 35, ID_CAMERA, video_camera_button
+    control button_class, camera_label, WS_TABSTOP or BS_OWNERDRAW, 324, 511, 120, 35, ID_CAMERA, video_camera_button
     control button_class, hangup_label, WS_DISABLED or BS_OWNERDRAW, 469, 673, 216, 35, ID_HANGUP, voice_end_button
     control static_class, voice_ip_label, SS_LEFT, 737, 544, 262, 22, 0, voice_ip_caption
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 737, 566, 262, 27, ID_VOICE_IP, voice_ip_edit
@@ -337,7 +339,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     control edit_class, empty, WS_BORDER or WS_TABSTOP or ES_AUTOHSCROLL, 737, 659, 133, 26, ID_VOICE_KEY, voice_key_edit
     control button_class, voice_generate_label, WS_TABSTOP or BS_OWNERDRAW, 875, 659, 124, 26, ID_VOICE_GENERATE, voice_generate_button
     control static_class, voice_idle_label, SS_LEFT, 737, 689, 262, 38, ID_VOICE_STATUS, voice_status
-    invoke SendMessageW, [voice_key_edit], EM_SETLIMITTEXT, 33, 0
+    invoke SendMessageW, [voice_key_edit], EM_SETLIMITTEXT, 256, 0
     mov eax, [ui_language]
     invoke SetWindowTextW, [voice_key_caption], qword [voice_key_label+rax*8]
     invoke SetWindowTextW, [voice_local_edit], voice_default_port
@@ -346,6 +348,9 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SendMessageW, [voice_local_edit], EM_SETLIMITTEXT, 5, 0
     invoke SendMessageW, [voice_remote_edit], EM_SETLIMITTEXT, 5, 0
     invoke SendMessageW, [nick_edit], EM_SETLIMITTEXT, 32, 0
+    call device_load
+    invoke RegGetValueW,CURRENT_USER,settings_path,flip_key,10h,0,camera_flip,flip_bytes
+    and [camera_flip],1
     call load_profile
     invoke RegGetValueW, CURRENT_USER, settings_path, volume_value, 10h, 0, playback_volume, volume_bytes
     cmp [playback_volume], 100
@@ -392,6 +397,31 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .paint:
     invoke BeginPaint, [hwnd], paint_state
     mov rsi, rax
+    mov [paint_target], rax
+    cmp [paint_buffer], 0
+    jne .buffer_ready
+    ; The window is fixed at 1056 x 778 including its non-client area.
+    invoke CreateCompatibleDC, rsi
+    test rax, rax
+    jz .paint_content
+    mov [paint_buffer], rax
+    invoke CreateCompatibleBitmap, rsi, 1056, 778
+    test rax, rax
+    jz .buffer_failed
+    mov [paint_bitmap], rax
+    invoke SelectObject, [paint_buffer], rax
+    test rax, rax
+    jnz .buffer_ready
+    invoke DeleteObject, [paint_bitmap]
+    mov [paint_bitmap], 0
+.buffer_failed:
+    invoke DeleteDC, [paint_buffer]
+    mov [paint_buffer], 0
+    jmp .paint_content
+.buffer_ready:
+    mov rsi, [paint_buffer]
+    invoke SaveDC, rsi
+    mov [paint_saved], eax
 .paint_content:
     invoke GdiGradientFill, rsi, window_gradient, 2, gradient_edges, 1, 0
     invoke GetStockObject, 8
@@ -417,8 +447,27 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke DeleteObject, rdi
     cmp [chat_visible], 0
     jne .stage_chrome
+    cmp [preview_active], 0
+    je @f
+    cmp [video_present], 0
+    je .stage_chrome
+    cmp [mf_active],0
+    je @f
+    invoke SetStretchBltMode,rsi,4
+    invoke StretchDIBits,rsi,104,108,520,390,0,0,640,480,hd_local,hd_format,0,00CC0020h
+    jmp .stage_chrome
+@@:
+    invoke StretchDIBits, rsi, 104, 108, 520, 390, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, video_local_pixels, video_display_format, 0, 00CC0020h
+    jmp .stage_chrome
+@@:
     cmp [video_remote_visible], 0
     je .stage_pattern
+    cmp [jpeg_show],0
+    je @f
+    invoke SetStretchBltMode,rsi,4
+    invoke StretchDIBits,rsi,104,108,520,390,0,0,640,480,hd_remote,hd_format,0,00CC0020h
+    jmp .no_remote_video
+@@:
     invoke StretchDIBits, rsi, 104, 108, 520, 390, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, video_remote_pixels, video_display_format, 0, 00CC0020h
     jmp .no_remote_video
 .stage_pattern:
@@ -436,8 +485,16 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .no_remote_video:
     paint_box outline_brush, 539, 392, 678, 487, 18
     paint_box self_brush, 540, 393, 677, 486, 16
-    cmp [video_ready], 0
+    cmp [video_present], 0
     je .self_avatar
+    cmp [mf_active],0
+    je @f
+    cmp [screen_active],0
+    jne @f
+    invoke SetStretchBltMode,rsi,4
+    invoke StretchDIBits,rsi,550,397,116,87,0,0,640,480,hd_local,hd_format,0,00CC0020h
+    jmp .stage_icon
+@@:
     invoke StretchDIBits, rsi, 550, 397, 116, 87, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, video_local_pixels, video_display_format, 0, 00CC0020h
     jmp .stage_icon
 .self_avatar:
@@ -481,7 +538,14 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SetTextColor, rsi, FOREGROUND
     paint_label volume_label, 737, 548, 930, 572, DT_LEFT
     invoke SetTextColor, rsi, MUTED
+    mov ax, word [dev_saved]
+    or ax, word [dev_saved+256]
+    jz @f
+    paint_label audio_custom, 737, 574, 998, 597, DT_LEFT
+    jmp .volume_percent
+@@:
     paint_label volume_device_label, 737, 574, 998, 597, DT_LEFT
+.volume_percent:
     invoke SetTextColor, rsi, FOREGROUND
     paint_label volume_display_label, 930, 548, 998, 572, DT_RIGHT or DT_VCENTER
     paint_box outline_brush, 781, 615, 956, 621, 6
@@ -509,6 +573,11 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     paint_label chat_label, 55, 125, 185, 151, DT_LEFT
     jmp .stage_footer
 .peer_header:
+    cmp [preview_active], 0
+    je @f
+    paint_label preview_label_local, 55, 125, 185, 151, DT_LEFT
+    jmp .stage_footer
+@@:
     paint_label peer_caption, 55, 125, 185, 151, DT_LEFT
     paint_box field_brush, 550, 456, 667, 481, 10
     cmp [nick_hidden], 0
@@ -557,6 +626,12 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke RestoreDC, rsi, -1
     jmp .done
 @@:
+    cmp [paint_buffer], 0
+    je .finish_paint
+    invoke RestoreDC, rsi, [paint_saved]
+    ; BeginPaint clips this single transfer to the damaged area and excludes controls.
+    invoke BitBlt, [paint_target], 0, 0, 1056, 778, rsi, 0, 0, 00CC0020h
+.finish_paint:
     invoke EndPaint, [hwnd], paint_state
     jmp .done
 .draw_button:
@@ -566,6 +641,8 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov rsi, [rbx+32]
     lea rdx, [rbx+40]
     mov r8, [card_brush]
+    cmp dword [rbx+4], ID_BOOK
+    je .background_button
     cmp dword [rbx+4], ID_SETTINGS
     je .background_button
     jmp @f
@@ -665,6 +742,11 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov ax, 0E71Ah
     jmp .glyph_ready
 @@:
+    cmp eax,ID_BOOK
+    jne @f
+    mov ax,0E716h
+    jmp .glyph_ready
+@@:
     cmp eax, ID_CHAT_SEND
     jne @f
     mov ax, 0E724h
@@ -728,6 +810,44 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     ret
 .command:
     movzx eax, word [wparam]
+    cmp eax,703
+    jne @f
+    xor [camera_flip],1
+    invoke RegSetKeyValueW,CURRENT_USER,settings_path,flip_key,4,camera_flip,4
+    jmp .done
+@@:
+    cmp eax, DEV_BASE
+    jb .regular
+    cmp eax, DEV_TEST+2
+    ja .regular
+    cmp [voice_socket], -1
+    jne .done
+    cmp eax, DEV_TEST
+    je .mic_test
+    cmp eax, DEV_TEST+1
+    je .test_output
+    cmp eax, DEV_TEST+2
+    je .camera
+    cmp eax,703
+    jne @f
+    xor [camera_flip],1
+    invoke RegSetKeyValueW,CURRENT_USER,settings_path,flip_key,4,camera_flip,4
+    jmp .done
+@@:
+    cmp eax, DEV_BASE+192
+    jae .done
+    fastcall device_choose, eax
+    invoke InvalidateRect, [hwnd], audio_route_rect, 0
+    jmp .done
+.test_output:
+    call tone_play
+    jmp .done
+.regular:
+    cmp eax,ID_BOOK
+    jne @f
+    call book_open
+    jmp .done
+@@:
     cmp eax, ID_SCREEN
     je .screen
     cmp eax, ID_CHAT
@@ -888,8 +1008,19 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     cmp [voice_socket], -1
     jne .done
     call voice_generate_key
+    mov [voice_state],key_crypto_hint
+    test eax,eax
+    jz @f
+    mov [voice_state],voice_key_created_label
+@@:
+    fastcall voice_render,[hwnd]
     jmp .done
 .camera:
+    cmp [voice_socket], -1
+    jne @f
+    call preview_toggle
+    jmp .done
+@@:
     fastcall video_toggle, [hwnd]
     jmp .done
 .start_video:
@@ -911,6 +1042,16 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     fastcall voice_render, [hwnd]
     jmp .done
 .timer:
+    cmp [wparam], PREVIEW_TIMER
+    jne @f
+    call preview_poll
+    jmp .done
+@@:
+    cmp [wparam], TONE_TIMER
+    jne @f
+    call tone_poll
+    jmp .done
+@@:
     cmp [wparam], UPDATE_TIMER
     jne .voice_timer
     invoke SetTimer, [hwnd], UPDATE_TIMER, 21600000, 0
@@ -930,6 +1071,11 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .mic_test:
     cmp [voice_socket], -1
     jne .done
+    cmp [mic_muted], 0
+    je @f
+    mov [mic_test], 0
+    jmp .mic_muted
+@@:
     xor [mic_test], 1
     jmp .update_mic
 .mic_mute:
@@ -960,6 +1106,12 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     test rax, rax
     jz .done
     mov rbx, rax
+    mov eax, [ui_language]
+    fastcall device_menu, rbx, 0
+    fastcall device_menu, rbx, 1
+    call mf_refresh
+    fastcall device_menu, rbx, 2
+    invoke AppendMenuW, rbx, 800h, 0, 0
     mov eax, [ui_language]
     mov r9, [language_label+rax*8]
     invoke AppendMenuW, rbx, 2, 0, r9
@@ -1124,53 +1276,25 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     invoke SendMessageW, [own_edit], WM_COPY, 0, 0
     jmp .done
 .save:
-    invoke GetWindowTextW, [peer_edit], peer_buffer, 257
-    lea rbx, [peer_buffer]
-    mov edi, 258
-    mov ecx, 128
-    cmp eax, 128
-    je .digit
-    cmp eax, 36
-    jne .invalid
-    mov rax, qword [peer_buffer]
-    mov rdx, 0020002000200020h
-    or rax, rdx
-    cmp rax, qword [own_prefix]
-    jne .invalid
-    mov qword [peer_buffer], rax
-    add rbx, 8
-    mov edi, 74
-    mov ecx, 32
-.digit:
-    movzx eax, word [rbx]
-    cmp eax, '0'
-    jb .invalid
-    cmp eax, '9'
-    jbe .next
-    or eax, 20h
-    cmp eax, 'a'
-    jb .invalid
-    cmp eax, 'f'
-    ja .invalid
-    mov [rbx], ax
-.next:
-    add rbx, 2
-    dec ecx
-    jnz .digit
-    invoke lstrcmpW, peer_buffer, local_id
-    test eax, eax
-    jz .own_peer
+    call peer_check
+    test eax,eax
+    jz .invalid
+    lea edi,[rax*2+2]
     invoke RegSetKeyValueW, CURRENT_USER, settings_path, value_name, 1, peer_buffer, edi
     test eax, eax
     jnz .save_failed
     invoke SetWindowTextW, [peer_edit], peer_buffer
+    cmp edi,258
+    jne @f
+    status legacy_save_hint
+    jmp .done
+@@:
     status saved_label
     jmp .done
 .invalid:
-    status invalid_label
-    jmp .done
-.own_peer:
-    status own_not_peer
+    mov rax,[input_hint]
+    mov [current_status],rax
+    call render_status
     jmp .done
 .save_failed:
     log_error log_contact_save, eax
@@ -1227,9 +1351,26 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     mov rax, [card_brush]
     ret
 .quit:
+    cmp [paint_buffer], 0
+    je @f
+    invoke DeleteDC, [paint_buffer]
+    invoke DeleteObject, [paint_bitmap]
+    mov [paint_buffer], 0
+@@:
+    call preview_close
+    call tone_close
     invoke KillTimer, [hwnd], UPDATE_TIMER
     fastcall voice_stop, [hwnd]
     fastcall mic_stop, [hwnd]
+    call mf_clear
+    call mf_reap
+    cmp [mf_worker],0
+    jne @f
+    cmp [mf_started],0
+    je @f
+    invoke MFShutdown
+    invoke CoUninitialize
+@@:
     invoke PostQuitMessage, 0
 .done:
     xor eax, eax
@@ -1254,11 +1395,19 @@ include 'screen.inc'
 include 'voice-crypto.inc'
 include 'discovery.inc'
 include 'video.inc'
+include 'mf-camera.inc'
+include 'jpeg.inc'
 include 'update.inc'
 include 'relay.inc'
 include 'call-settings.inc'
+include 'devices.inc'
+include 'contacts.inc'
 
 section '.data' data readable writeable
+include 'devices-data.inc'
+include 'mf-data.inc'
+include 'hd-data.inc'
+include 'contacts-data.inc'
 log_ready db 0
 log_environment du 'LOCALAPPDATA',0
 log_directory du '\EvilFox',0
@@ -1322,6 +1471,10 @@ update_powershell rw 512
 window_class WNDCLASSEX sizeof.WNDCLASSEX, 0, window_proc, 0, 0, 0, 0, 0, 0, 0, class_name, 0
 msg MSG
 paint_state PAINTSTRUCT
+paint_target dq 0
+paint_buffer dq 0
+paint_bitmap dq 0
+paint_saved dd 0
 paint_rect RECT
 menu_rect RECT
 instance dq 0
@@ -1352,6 +1505,8 @@ video_remote_seq dd 0
 video_staging_seq dd 0
 video_requested db 0
 video_ready db 0
+video_present db 0
+align 2
 video_remote_visible db 0
 video_empty_frames db 0
 video_rect RECT 32, 107, 693, 501
@@ -1371,7 +1526,7 @@ video_off_packet dd VOICE_MAGIC
                  dq 0
 video_capture_format rb 4096
 video_local_pixels rb VIDEO_PARTS*VIDEO_CHUNK
-video_staging rb VIDEO_PARTS*VIDEO_CHUNK
+video_staging rb VIDEO_CHUNK*64
 video_remote_pixels rb VIDEO_BYTES
 bilingual video_remote_label, 'Видео собеседника', 'Incoming video'
 bilingual video_live_label, 'Камера включена. Идёт видеозвонок.', 'Camera is on. Video call is active.'
@@ -1389,7 +1544,14 @@ voice_replay_mask dq 0
 voice_secret_size dd 0
 voice_crypto_bytes dd 0
 voice_secret rb 16
-voice_key_text rw 34
+input_hint dq 0
+input_reason dd 0
+bilingual legacy_call_hint, 'Для звонка нужен ID fox- из FASM.', 'Calls require a native fox- ID.'
+bilingual legacy_save_hint, 'ID сохранён. Для звонка нужен ID fox- из FASM.', 'ID saved. Calls require a native fox- ID.'
+bilingual key_empty_hint, 'Вставьте ключ или нажмите «Создать».', 'Paste a key or select Generate.'
+bilingual key_id_hint, 'Здесь нужен общий ключ, а не ID.', 'Paste a shared key here, not an ID.'
+bilingual key_crypto_hint, 'Ошибка шифрования. См. журнал.', 'Encryption error. Check the log.'
+voice_key_text rw 258
 voice_hex du '0123456789abcdef'
 voice_aes_name du 'AES', 0
 voice_mode_name du 'ChainingMode', 0
@@ -1467,7 +1629,7 @@ discovery_tx dd DISCOVERY_MAGIC
              rb DISCOVERY_BYTES-4
 discovery_rx rb DISCOVERY_BYTES
 bilingual voice_discovery_label, 'Ищем собеседника по EvilFox ID в локальной сети…', 'Looking for the EvilFox ID on the local network…'
-bilingual voice_id_error_label, 'Добавьте ID собеседника или настройте ретранслятор.', 'Add a peer ID or configure a relay.'
+bilingual voice_id_error_label, 'Введите ID собеседника (fox-…).', 'Add a peer ID or configure a relay.'
 voice_reconnecting db 0
 voice_local dw 2, 0
             dd 0
@@ -1546,7 +1708,7 @@ bilingual voice_remote_label, 'Удалённый порт', 'Peer port'
 bilingual voice_key_label, 'Общий ключ', 'Shared key'
 bilingual voice_generate_label, 'Создать', 'Generate'
 bilingual voice_key_created_label, 'Ключ создан. Передайте его собеседнику.', 'Key created. Share it with the other person.'
-bilingual voice_key_error_label, 'Введите общий ключ из 32 символов.', 'Enter the 32-character shared key.'
+bilingual voice_key_error_label, 'Общий ключ — 32 знака 0–9, a–f.', 'Use 32 hex digits for the shared key.'
 bilingual voice_idle_label, 'Укажите тот же ключ, что у собеседника.', 'Use the same shared key on both clients.'
 bilingual voice_relay_label, 'Ждём собеседника на ретрансляторе…', 'Waiting for the peer on the relay…'
 bilingual voice_wait_label, 'Ждём, пока собеседник нажмёт «Аудиозвонок».', 'Waiting for the other person to start the call.'
@@ -1584,7 +1746,7 @@ bilingual mic_mute_label, 'Выкл. микр.', 'Mute mic'
 bilingual mic_unmute_label, 'Вкл. микр.', 'Unmute mic'
 bilingual mic_idle_label, 'Проверка по запросу', 'Microphone test is idle'
 bilingual mic_muted_label, 'Микрофон выключен', 'Microphone is muted'
-bilingual mic_level_label, 'Уровень микрофона: %u%%', 'Microphone level: %u%%'
+bilingual mic_level_label, 'Микрофон работает · %u%%', 'Microphone working · %u%%'
 bilingual mic_error_label, 'Микрофон недоступен', 'Microphone unavailable'
 bilingual audio_call_label, 'Аудиозвонок', 'Audio call'
 bilingual video_call_label, 'Видеозвонок', 'Video call'
@@ -1626,7 +1788,7 @@ peer_bytes dd 514
 language_bytes dd 4
 ui_language dd 0
 current_status dq help_label
-buttons dq ID_PASTE, paste_label, ID_COPY, copy_label, ID_SAVE, save_label
+buttons dq ID_BOOK, book_title, ID_PASTE, paste_label, ID_COPY, copy_label, ID_SAVE, save_label
         dq ID_DONATE, donate_label, ID_STUN, stun_label
         dq ID_CHAT, chat_label, ID_SETTINGS, settings_label
         dq ID_SAVE_NICK, nick_save_label, ID_COPY_OWN, own_copy_label
@@ -1689,7 +1851,7 @@ bilingual avatar_saved, 'Аватар выбран.', 'Avatar selected.'
 bilingual avatar_reset, 'Стандартный аватар восстановлен.', 'Default avatar restored.'
 bilingual avatar_error, 'Не удалось загрузить или сохранить аватар.', 'Could not load or save the avatar.'
 bilingual profile_error, 'Не удалось сохранить профиль.', 'Could not save the profile.'
-peer_buffer rw 257
+peer_buffer rw 258
 class_name du 'EvilFoxNativeWindow', 0
 window_title du 'EvilFox Video Chat - FASM', 0
 bilingual heading, 'EvilFox Video Chat · 3.0.0 BETA', 'EvilFox Video Chat · 3.0.0 BETA'
@@ -1711,7 +1873,7 @@ bilingual copy_label, 'Копировать', 'Copy ID'
 bilingual donate_label, 'Поддержать', 'Support'
 bilingual help_label, 'Вставьте ID собеседника или поделитесь своим.', 'Paste a contact’s ID or share yours.'
 bilingual saved_label, 'ID сохранён на этом компьютере.', 'Peer ID saved on this computer.'
-bilingual invalid_label, 'Проверьте ID собеседника. Допустимы ID основной версии и ID с префиксом fox-.', 'Check the peer ID. Main client IDs and IDs starting with fox- are accepted.'
+bilingual invalid_label, 'Нужен ID вида fox- и 32 знака 0–9, a–f.', 'Use fox- followed by 32 hex digits.'
 bilingual save_error, 'Не удалось сохранить ID.', 'Could not save the peer ID.'
 bilingual donate_error, 'Не удалось открыть страницу Lava.', 'Could not open the Lava page.'
 start_error du 'Не удалось открыть нативное окно.', 0
@@ -1777,12 +1939,22 @@ log_path rw 1024
 log_open_arg rw 1024
 log_editor rw 512
 log_line rb 192
+align 16
+hd_local rb 640*480*4
+hd_pending rb 640*480*4
+hd_remote rb 640*480*4
+jpeg_bytes rb VIDEO_CHUNK*64+8
 
 section '.idata' import data readable writeable
-library kernel32, 'KERNEL32.DLL', user32, 'USER32.DLL', gdi32, 'GDI32.DLL', \
+library shlwapi,'shlwapi.dll', ole32, 'ole32.dll', mfplat, 'mfplat.dll', mfapi, 'mf.dll', mfread, 'mfreadwrite.dll', \
+        kernel32, 'KERNEL32.DLL', user32, 'USER32.DLL', gdi32, 'GDI32.DLL', \
         advapi32, 'ADVAPI32.DLL', shell32, 'SHELL32.DLL', dwmapi, 'DWMAPI.DLL', \
         ws2_32, 'WS2_32.DLL', bcrypt, 'BCRYPT.DLL', comdlg32, 'COMDLG32.DLL', gdiplus, 'GDIPLUS.DLL', winmm, 'WINMM.DLL', crypt32, 'CRYPT32.DLL', avicap32, 'AVICAP32.DLL'
-import kernel32, GetModuleHandleW, 'GetModuleHandleW', ExitProcess, 'ExitProcess', \
+import ole32, CoInitializeEx,'CoInitializeEx',CoUninitialize,'CoUninitialize',CoTaskMemFree,'CoTaskMemFree'
+import mfplat, MFStartup,'MFStartup',MFShutdown,'MFShutdown',MFCreateAttributes,'MFCreateAttributes',MFCreateMediaType,'MFCreateMediaType'
+import mfapi, MFEnumDeviceSources,'MFEnumDeviceSources'
+import mfread, MFCreateSourceReaderFromMediaSource,'MFCreateSourceReaderFromMediaSource'
+import kernel32, LocalFree,'LocalFree', GetModuleHandleW, 'GetModuleHandleW', ExitProcess, 'ExitProcess', \
        CreateThread, 'CreateThread', CloseHandle, 'CloseHandle', lstrlenW, 'lstrlenW', lstrcpyW, 'lstrcpyW', \
        CreateMutexW, 'CreateMutexW', WaitForSingleObject, 'WaitForSingleObject', ReleaseMutex, 'ReleaseMutex', lstrcmpW, 'lstrcmpW', GetTickCount64, 'GetTickCount64', \
        GetSystemDirectoryW, 'GetSystemDirectoryW', GetModuleFileNameW, 'GetModuleFileNameW', \
@@ -1792,7 +1964,8 @@ import kernel32, GetModuleHandleW, 'GetModuleHandleW', ExitProcess, 'ExitProcess
        GetFileAttributesW, 'GetFileAttributesW', GetLastError, 'GetLastError', GetSystemTime, 'GetSystemTime', \
        CreateFileW, 'CreateFileW', GetFileSizeEx, 'GetFileSizeEx', SetFilePointer, 'SetFilePointer', \
        SetEndOfFile, 'SetEndOfFile', WriteFile, 'WriteFile'
-import user32, RegisterClassExW, 'RegisterClassExW', CreateWindowExW, 'CreateWindowExW', ShowWindow, 'ShowWindow', \
+import user32, DialogBoxParamW,'DialogBoxParamW', EndDialog,'EndDialog', SetDlgItemTextW,'SetDlgItemTextW', \
+       GetDlgItemTextW,'GetDlgItemTextW', SendDlgItemMessageW,'SendDlgItemMessageW', RegisterClassExW, 'RegisterClassExW', CreateWindowExW, 'CreateWindowExW', ShowWindow, 'ShowWindow', \
        GetMessageW, 'GetMessageW', TranslateMessage, 'TranslateMessage', DispatchMessageW, 'DispatchMessageW', \
        DefWindowProcW, 'DefWindowProcW', LoadCursorW, 'LoadCursorW', SendMessageW, 'SendMessageW', \
        GetWindowTextW, 'GetWindowTextW', SetWindowTextW, 'SetWindowTextW', PostQuitMessage, 'PostQuitMessage', \
@@ -1810,6 +1983,7 @@ import gdi32, CreateFontW, 'CreateFontW', CreateSolidBrush, 'CreateSolidBrush', 
        GetStockObject, 'GetStockObject', SelectObject, 'SelectObject', RoundRect, 'RoundRect', \
        SaveDC, 'SaveDC', RestoreDC, 'RestoreDC', CreateRoundRectRgn, 'CreateRoundRectRgn', \
        SelectClipRgn, 'SelectClipRgn', GdiGradientFill, 'GdiGradientFill', Ellipse, 'Ellipse', StretchDIBits, 'StretchDIBits', SetPixelV, 'SetPixelV', \
+       CreateCompatibleBitmap, 'CreateCompatibleBitmap', BitBlt, 'BitBlt', \
        CreateCompatibleDC, 'CreateCompatibleDC', DeleteDC, 'DeleteDC', CreateDIBSection, 'CreateDIBSection', \
        StretchBlt, 'StretchBlt', SetStretchBltMode, 'SetStretchBltMode', GdiFlush, 'GdiFlush'
 import advapi32, RegGetValueW, 'RegGetValueW', RegSetKeyValueW, 'RegSetKeyValueW', RegDeleteKeyValueW, 'RegDeleteKeyValueW'
@@ -1823,21 +1997,27 @@ import bcrypt, BCryptGenRandom, 'BCryptGenRandom', BCryptHash, 'BCryptHash', BCr
        BCryptSetProperty, 'BCryptSetProperty', BCryptGenerateSymmetricKey, 'BCryptGenerateSymmetricKey', \
        BCryptEncrypt, 'BCryptEncrypt', BCryptDecrypt, 'BCryptDecrypt', BCryptDestroyKey, 'BCryptDestroyKey', \
        BCryptCloseAlgorithmProvider, 'BCryptCloseAlgorithmProvider'
-import avicap32, capCreateCaptureWindowW, 'capCreateCaptureWindowW'
-import crypt32, CryptStringToBinaryW, 'CryptStringToBinaryW', CryptBinaryToStringW, 'CryptBinaryToStringW'
+import avicap32, capGetDriverDescriptionW, 'capGetDriverDescriptionW', capCreateCaptureWindowW, 'capCreateCaptureWindowW'
+import crypt32, CryptProtectData,'CryptProtectData',CryptUnprotectData,'CryptUnprotectData', CryptStringToBinaryW, 'CryptStringToBinaryW', CryptBinaryToStringW, 'CryptBinaryToStringW'
 import comdlg32, GetOpenFileNameW, 'GetOpenFileNameW'
-import gdiplus, GdiplusStartup, 'GdiplusStartup', GdiplusShutdown, 'GdiplusShutdown', \
+import shlwapi, SHCreateMemStream,'SHCreateMemStream'
+import gdiplus, GdipCreateBitmapFromScan0,'GdipCreateBitmapFromScan0',GdipSaveImageToStream,'GdipSaveImageToStream', \
+       GdipLoadImageFromStream,'GdipLoadImageFromStream',GdipGetImageWidth,'GdipGetImageWidth',GdipGetImageHeight,'GdipGetImageHeight', \
+       GdipGetImageGraphicsContext,'GdipGetImageGraphicsContext', \
+       GdiplusStartup, 'GdiplusStartup', GdiplusShutdown, 'GdiplusShutdown', \
        GdipLoadImageFromFile, 'GdipLoadImageFromFile', GdipDisposeImage, 'GdipDisposeImage', \
        GdipCreateFromHDC, 'GdipCreateFromHDC', GdipDeleteGraphics, 'GdipDeleteGraphics', GdipDrawImageRectI, 'GdipDrawImageRectI'
 
-import winmm, waveInOpen, 'waveInOpen', waveInPrepareHeader, 'waveInPrepareHeader', \
+import winmm, waveInGetDevCapsW, 'waveInGetDevCapsW', waveOutGetDevCapsW, 'waveOutGetDevCapsW', \
+       waveInOpen, 'waveInOpen', waveInPrepareHeader, 'waveInPrepareHeader', \
        waveInAddBuffer, 'waveInAddBuffer', waveInStart, 'waveInStart', waveInReset, 'waveInReset', \
        waveInUnprepareHeader, 'waveInUnprepareHeader', waveInClose, 'waveInClose', \
        waveOutOpen, 'waveOutOpen', waveOutPrepareHeader, 'waveOutPrepareHeader', waveOutWrite, 'waveOutWrite', \
        waveOutReset, 'waveOutReset', waveOutUnprepareHeader, 'waveOutUnprepareHeader', waveOutClose, 'waveOutClose'
 
 section '.rsrc' resource data readable
-directory RT_GROUP_ICON, icon_groups, RT_ICON, icons, RT_VERSION, versions
+directory RT_GROUP_ICON, icon_groups, RT_ICON, icons, RT_VERSION, versions, RT_DIALOG, book_dialogs
+include 'contacts-dialog.inc'
 resource icon_groups, 1, LANG_NEUTRAL, app_icon
 resource icons, 1, LANG_NEUTRAL, app_icon_image
 icon app_icon, app_icon_image, 'evilfox.ico'

@@ -7,7 +7,12 @@ VOICE_AUDIO_BYTES = VOICE_CONTROL_BYTES + VOICE_BYTES
 proc voice_generate_key uses rbx rsi
     invoke BCryptGenRandom, 0, voice_secret, 16, 2
     test eax, eax
-    jnz .done
+    jz @f
+    log_error log_cng,eax
+    call voice_clear_secret
+    xor eax,eax
+    ret
+@@:
     xor ecx, ecx
     lea rbx, [voice_secret]
     lea rsi, [voice_key_text]
@@ -37,7 +42,7 @@ proc voice_clear_secret
     xor eax, eax
     mov qword [voice_secret], rax
     mov qword [voice_secret+8], rax
-    mov ecx, 33
+    mov ecx, 258
 .clear:
     mov word [voice_key_text+rcx*2-2], 0
     dec ecx
@@ -46,9 +51,37 @@ proc voice_clear_secret
 endp
 
 proc voice_crypto_start
-    invoke GetWindowTextW, [voice_key_edit], voice_key_text, 34
-    cmp eax, 32
+    mov rdx,[book_pick]
+    test rdx,rdx
+    jz .manual
+    add rdx,BOOK_KEY
+    invoke lstrcpyW,voice_key_text,rdx
+    jmp .decode
+.manual:
+    fastcall read_call_field,[voice_key_edit],voice_key_text
+    mov [input_hint],key_empty_hint
+    mov [input_reason],1
+    test eax,eax
+    jz .format_error
+    cmp eax,36
+    jne .length
+    mov rdx,qword [own_prefix]
+    cmp qword [voice_key_text],rdx
+    jne .length
+    mov [input_hint],key_id_hint
+    mov [input_reason],4
+    jmp .format_error
+.length:
+    mov [input_hint],voice_key_error_label
+    mov [input_reason],2
+    cmp eax,32
     jne .format_error
+    mov [input_reason],3
+    fastcall validate_call_hex,voice_key_text,32
+    test eax,eax
+    jz .format_error
+    invoke SetWindowTextW,[voice_key_edit],voice_key_text
+.decode:
     mov [voice_secret_size], 16
     invoke CryptStringToBinaryW, voice_key_text, 32, 12, voice_secret, voice_secret_size, 0, 0
     test eax, eax
@@ -85,9 +118,10 @@ proc voice_crypto_start
     mov eax, 1
     ret
 .format_error:
-    log_error log_key_format, 0
+    log_error log_key_format, [input_reason]
     jmp .close
 .failed:
+    mov [input_hint],key_crypto_hint
     log_error log_cng, eax
 .close:
     call voice_crypto_stop

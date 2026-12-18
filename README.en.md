@@ -1,6 +1,6 @@
 # EvilFox Video Chat 3.0.0 BETA for Windows x64 (FASM)
 
-[Русский](README.md) · **English**
+[Русский](README.md) · **English** · [Source and build verification](AUDIT.md) · [Apache 2.0](LICENSE)
 
 The native Windows client supports direct audio and video calls. Open `EvilFoxNative.exe` on Windows 10 or 11 x64. The client uses Windows system components. FASM is required to rebuild it.
 
@@ -26,7 +26,7 @@ Open the folder containing `main.asm` in PowerShell and run the build command.
 
 ~~~powershell
 $env:INCLUDE = 'C:\fasm\INCLUDE'
-& 'C:\fasm\FASM.EXE' .\main.asm .\EvilFoxNative.exe
+& 'C:\fasm\FASM.EXE' .\main.asm .\build-local.exe
 ~~~
 
 ## Features
@@ -41,6 +41,14 @@ $env:INCLUDE = 'C:\fasm\INCLUDE'
 - Set a nickname below the call area. In **Settings**, hide it from your tile, choose a PNG, JPEG, or BMP avatar, or restore the default. The app stores the profile and avatar path locally. If you move the image file, select it again.
 - **UDP test** sends an IPv4 STUN request to `stun.l.google.com:19302` in the background and shows the IP address and port the server observed. A direct call still depends on the route between the two peers.
 
+## Trusted contacts
+
+1. Exchange native `fox-…` IDs and agree on a separate shared key for this pair. Open **Contacts** next to Settings. The dialog copies the current ID and key from the main window.
+2. Enter a name, verify the peer ID and shared key, and select **Save**. Use **New** for another contact.
+3. Select the entry and choose **Audio call** or **Video call**. The other person also starts the call on their side. Calls are not answered automatically.
+
+The book stores up to 64 contacts protected by Windows DPAPI for your user profile. Saved keys are never displayed. To rename an entry, leave the key blank. To replace the key, enter a new one and confirm. Removing an entry deletes it from your book. Change the shared key on both clients to retire the old key. Manual calling remains available.
+
 ## Automatic routing and audio
 
 With a peer EvilFox ID, the client first looks for the other person on
@@ -48,7 +56,13 @@ the local network. If the call has not connected after about six seconds,
 the client tries a saved relay when available. With no peer ID, it can
 use the saved relay immediately. Both participants need the same shared key.
 
-The client opens the default Windows communications devices and falls
+Before calling, open **Settings** and choose **Microphone**, **Headphones and speakers**, or **Webcam**. Reopen Settings to refresh the list. The app saves devices by name. If one is missing, select another device or choose Automatic. Identically named devices may be indistinguishable.
+
+- Speak during the microphone test. Zero can mean silence.
+- Play a test sound and listen for it in the selected headphones. The app checks playback completion.
+- Select **Preview camera** or **Video on** before calling. The local preview ends when you select **Stop** or start a call.
+
+In automatic mode the client opens the default Windows communications devices and falls
 back to the regular Windows default devices if necessary. It selects the
 devices again when the microphone reopens or a new call starts. Use
 the slider or **−** and **+** in **EvilFox audio** to adjust incoming volume from 0 to 100%. The client saves the level in your profile.
@@ -87,7 +101,7 @@ and traffic metadata. This mode requires UDP access to the relay.
 3. On one client, select **Generate** next to **Shared key**. Send the copied key over a private channel and paste it into **Shared key** on the other client. AES-128-GCM encrypts and authenticates audio and call commands. Generate a fresh random key for each call.
 4. On both clients, select **Audio call** or **Video call**. The microphone starts sending audio after the call connects. Use **Mute mic** to stop sending your audio or **Hang up** to end the call and notify the other person. After a connection loss, the client pauses capture and waits up to three minutes for the connection to recover.
 
-You can turn the camera and microphone on or off independently. Video requires a camera compatible with Windows Video for Windows (AVICap) and runs at up to five frames per second at 128 × 96. If the camera is unavailable, the audio call continues. After a connection loss, turn the camera back on manually.
+You can turn the camera and microphone on or off independently. Automatic mode prefers Windows Media Foundation and tries Video for Windows (AVICap) if no modern camera is listed. The app requires Windows media components. Media Foundation preview uses a centered 4:3 crop at 640 × 480. Updated clients send JPEG at up to 640 × 480 and 5 fps, falling back to 128 × 96 for older clients or oversized frames. Use **Settings → Webcam → Flip vertically** before calling to correct the orientation. If the camera is unavailable, the audio call continues. After a connection loss, turn the camera back on manually.
 
 On two 3.0.0 BETA clients, open Chat below the video and press Enter to send up to 300 UTF-16 code units. Sent messages appear after acknowledgement. History clears when the call ends.
 
@@ -116,3 +130,9 @@ STUN, camera, audio, and update errors.
 The log stays on the device. It contains no call keys, peer IDs,
 network addresses, or call content. Once it reaches 256 KiB, the next
 entry starts the file over.
+
+### Checking the contact ID and shared key
+
+Discovery requires the other client's `fox-` ID followed by 32 hex digits. Both clients use the same 32-digit hex key. Spaces and letter case are ignored.
+
+Older log entries with code 0 have no detailed reason. For `call.invalid_peer_id` and `call.invalid_key_format`, 1 means empty, 2 means wrong length or prefix, and 3 means invalid character. For IDs, 4 means your own ID, 5 means no local ID, and 6 means a main client ID. For keys, 4 means a contact ID was pasted instead.

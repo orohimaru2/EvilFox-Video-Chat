@@ -20,7 +20,8 @@ proc mic_start, owner
     invoke SetTimer, [owner], MIC_TIMER, 50, 0
     test rax, rax
     jz .timer_error
-    mov [mic_state], mic_level_label
+    mov [mic_wait_ticks], 0
+    mov [mic_state], mic_wait_label
     ret
 .timer_error:
     invoke GetLastError
@@ -60,7 +61,14 @@ proc mic_poll, owner
     cmp [mic_handle], 0
     je .done
     test dword [mic_header+24], 1   ; WHDR_DONE
-    jz .done
+    jnz .received
+    inc [mic_wait_ticks]
+    cmp [mic_wait_ticks], 40
+    jb .done
+    mov eax, 1460
+    jmp .failed
+.received:
+    mov [mic_wait_ticks], 0
     mov ecx, dword [mic_header+12]
     cmp ecx, MIC_BUFFER_BYTES
     jbe .valid
@@ -87,6 +95,11 @@ proc mic_poll, owner
     imul edx, 100
     shr edx, 15
     mov [mic_peak], edx
+    mov [mic_state], mic_level_label
+    test edx, edx
+    jnz @f
+    mov [mic_state], mic_quiet_label
+@@:
     invoke waveInAddBuffer, [mic_handle], mic_header, 48
     test eax, eax
     jnz .failed

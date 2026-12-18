@@ -17,6 +17,8 @@ proc voice_start uses rbx, owner
     mov [voice_auto_relay], 0
     mov [voice_explicit_relay], 0
     mov [voice_route_ready], 0
+    cmp [book_pick],0
+    jne .automatic
     cmp [route_visible], 0
     je .automatic
     invoke GetWindowTextW, [voice_ip_edit], voice_ip_text, 22
@@ -34,6 +36,8 @@ proc voice_start uses rbx, owner
     mov word [voice_local+2], 0
     jmp .key
 .relay_only:
+    cmp [input_reason],1
+    jne .id_error
     cmp word [saved_relay], 2
     jne .id_error
     call use_saved_relay
@@ -89,6 +93,9 @@ proc voice_start uses rbx, owner
     call voice_crypto_start
     test eax, eax
     jz .key_error
+    call preview_close
+    call tone_close
+    status help_label
     invoke WSAStartup, 0202h, voice_wsa
     test eax, eax
     jnz .wsa_error
@@ -172,11 +179,14 @@ proc voice_start uses rbx, owner
     fastcall voice_render, [owner]
     ret
 .id_error:
-    log_error log_peer_id, 0
-    mov [voice_state], voice_id_error_label
-    jmp .render
+    log_error log_peer_id,[input_reason]
+    invoke SetFocus,[peer_edit]
+    jmp .input_error
 .key_error:
-    mov [voice_state], voice_key_error_label
+    invoke SetFocus,[voice_key_edit]
+.input_error:
+    mov rax,[input_hint]
+    mov [voice_state],rax
     jmp .render
 .address_error:
     log_error log_address, 0
@@ -348,6 +358,9 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     lea rax, [r12+500]
     mov [voice_hello_at], rax
     fastcall voice_send, voice_hello, VOICE_CONTROL_BYTES
+    cmp [voice_connected],0
+    je .receive
+    fastcall voice_send,jpeg_cap,VOICE_CONTROL_BYTES
 .receive:
     mov r13d, 24
 .packet:
@@ -360,6 +373,11 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     je .audio
     cmp eax, VOICE_CONTROL_BYTES
     jne .next_packet
+    cmp byte [voice_rx+4],7
+    jne @f
+    mov [jpeg_peer],1
+    jmp .next_packet
+@@:
     cmp byte [voice_rx+4], VIDEO_OFF
     je .video_off
     cmp byte [voice_rx+4], VOICE_END
@@ -402,8 +420,11 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     call chat_receive
     jmp .next_packet
 .media:
+    cmp byte [voice_rx+4],8
+    je @f
     cmp byte [voice_rx+4], VIDEO_DATA
     jne .play_audio
+@@:
     fastcall video_receive, [owner]
     jmp .next_packet
 .play_audio:
@@ -554,6 +575,7 @@ proc voice_render uses rbx, owner
     xor ebx, ebx
 .idle:
     call chat_render
+    invoke EnableWindow, [book_button], ebx
     invoke EnableWindow, [voice_call_button], ebx
     invoke EnableWindow, [video_call_button], ebx
     movzx eax, [voice_connected]
@@ -568,6 +590,7 @@ proc voice_render uses rbx, owner
     mov ecx, [ui_language]
     mov rdx, [rdx+rcx*8]
     mov [screen_caption], rdx
+    or eax, ebx
     invoke EnableWindow, [video_camera_button], eax
     invoke SetWindowTextW, [screen_button], [screen_caption]
     invoke EnableWindow, [mic_test_button], ebx
@@ -589,6 +612,10 @@ proc voice_render uses rbx, owner
     je .camera_text
     lea rdx, [video_mute_label]
 .camera_text:
+    cmp [preview_active], 0
+    je @f
+    lea rdx, [screen_stop_label]
+@@:
     mov eax, [ui_language]
     invoke SetWindowTextW, [video_camera_button], qword [rdx+rax*8]
     call render_mic

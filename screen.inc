@@ -10,11 +10,13 @@ proc screen_toggle, owner
     jne .done
     cmp [voice_connected], 0
     je .done
+    mov [video_present], 0
     mov [screen_active], 1
     mov [video_next], 0
     mov [voice_state], screen_live
     jmp .render
 .stop:
+    mov [video_present], 0
     mov [screen_active], 0
     mov [video_ready], 0
     cmp [video_camera], 0
