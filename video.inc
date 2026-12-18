@@ -15,15 +15,42 @@ CAP_GRAB = WM_USER+61
 
 proc video_open uses rbx, owner
     mov [owner], rcx
+    mov [mf_result],0
+    call mf_refresh
+    fastcall device_find,2
+    cmp eax,-2
+    je .failed
+    cmp eax,-1
+    jne .selected
+    cmp [mf_count],0
+    je .legacy
+    mov eax,10
+.selected:
+    cmp eax,10
+    jb .legacy
+    sub eax,10
+    fastcall mf_open,eax
+    ret
+.legacy:
     invoke capCreateCaptureWindowW, window_title, WS_CHILD, 0, 0, 1, 1, [owner], 0
     test rax, rax
     jz .failed
     mov [video_camera], rax
+    fastcall device_find, 2
+    cmp eax, -2
+    je .close
+    cmp eax, -1
+    je @f
+    mov ebx, eax
+    jmp .connect
+@@:
     xor ebx, ebx
 .connect:
     invoke SendMessageW, [video_camera], CAP_CONNECT, rbx, 0
     test eax, eax
     jnz .driver
+    cmp word [dev_saved+512], 0
+    jne .close
     inc ebx
     cmp ebx, 10
     jb .connect
@@ -81,6 +108,12 @@ proc video_open uses rbx, owner
 endp
 
 proc video_close
+    mov [video_present], 0
+    cmp [mf_active],0
+    je @f
+    call mf_close
+    ret
+@@:
     cmp [video_camera], 0
     je .done
     invoke SendMessageW, [video_camera], CAP_FRAME_CALLBACK, 0, 0
@@ -114,8 +147,11 @@ proc video_frame uses rsi rdi r12 r13 r14, camera, header
     xor edx, edx
     mov ecx, VIDEO_HEIGHT
     div ecx
-    cmp dword [video_capture_format+8], 0
-    jl .top_down
+    mov ecx,dword [video_capture_format+8]
+    shr ecx,31
+    xor ecx,[camera_flip]
+    test ecx,ecx
+    jz .top_down
     mov ecx, [video_source_height]
     dec ecx
     sub ecx, eax
@@ -214,11 +250,11 @@ proc video_poll uses rbx rsi rdi, owner
     fastcall voice_render, [owner]
     ret
 .camera_frame:
-    invoke SendMessageW, [video_camera], CAP_GRAB, 0, 0
+    call camera_grab
     cmp [video_ready], 0
     jne .frame
     inc [video_empty_frames]
-    cmp [video_empty_frames], 5
+    cmp [video_empty_frames], 30
     jb .done
     log_error log_camera_frames, 0
     call video_close
@@ -228,12 +264,37 @@ proc video_poll uses rbx rsi rdi, owner
     invoke InvalidateRect, [owner], video_rect, 0
     ret
 .frame:
+    mov [video_present], 1
     mov [video_empty_frames], 0
     inc [video_frame_id]
     mov eax, [video_frame_id]
     mov dword [video_tx+VOICE_CONTROL_BYTES], eax
-    xor ebx, ebx
-    lea rsi, [video_local_pixels]
+    mov byte [video_tx+4],VIDEO_DATA
+    mov word [video_tx+VOICE_CONTROL_BYTES+6],0
+    mov [jpeg_parts],VIDEO_PARTS
+    lea rsi,[video_local_pixels]
+    cmp [mf_active],0
+    je .start_packets
+    cmp [screen_active],0
+    jne .start_packets
+    cmp [jpeg_peer],0
+    je .old
+    call jpeg_encode
+    test eax,eax
+    jz .old
+    mov word [video_tx+VOICE_CONTROL_BYTES+6],ax
+    mov byte [video_tx+4],8
+    add eax,VIDEO_CHUNK-1
+    xor edx,edx
+    mov ecx,VIDEO_CHUNK
+    div ecx
+    mov [jpeg_parts],eax
+    lea rsi,[jpeg_bytes]
+    jmp .start_packets
+.old:
+    call legacy_downsample
+.start_packets:
+    xor ebx,ebx
 .packet:
     mov word [video_tx+VOICE_CONTROL_BYTES+4], bx
     lea rdi, [video_tx+VOICE_CONTROL_BYTES+8]
@@ -241,7 +302,7 @@ proc video_poll uses rbx rsi rdi, owner
     rep movsq
     fastcall voice_send, video_tx, VOICE_AUDIO_BYTES
     inc ebx
-    cmp ebx, VIDEO_PARTS
+    cmp ebx, [jpeg_parts]
     jb .packet
     invoke InvalidateRect, [owner], video_rect, 0
 .done:
@@ -253,17 +314,35 @@ proc video_receive uses rsi rdi, owner
     mov eax, dword [voice_wire_rx+8]
     cmp eax, [video_remote_seq]
     jbe .done
-    movzx ecx, word [voice_rx+VOICE_CONTROL_BYTES+4]
-    cmp ecx, VIDEO_PARTS
+    xor r8d,r8d
+    mov r9d,VIDEO_PARTS
+    cmp byte [voice_rx+4],8
+    jne .count
+    movzx r8d,word [voice_rx+VOICE_CONTROL_BYTES+6]
+    test r8d,r8d
+    jz .done
+    cmp r8d,VIDEO_CHUNK*64
+    ja .done
+    lea eax,[r8+VIDEO_CHUNK-1]
+    xor edx,edx
+    mov ecx,VIDEO_CHUNK
+    div ecx
+    mov r9d,eax
+.count:
+    movzx ecx,word [voice_rx+VOICE_CONTROL_BYTES+4]
+    cmp ecx,r9d
     jae .done
     mov eax, dword [voice_rx+VOICE_CONTROL_BYTES]
     cmp eax, [video_remote_id]
     jb .done
     je .part
     mov [video_remote_id], eax
+    mov [jpeg_in],r8d
     mov [video_mask], 0
     mov [video_staging_seq], 0
 .part:
+    cmp [jpeg_in],r8d
+    jne .done
     mov eax, dword [voice_wire_rx+8]
     cmp eax, [video_staging_seq]
     jbe .copy
@@ -276,15 +355,28 @@ proc video_receive uses rsi rdi, owner
     lea rsi, [voice_rx+VOICE_CONTROL_BYTES+8]
     mov ecx, VIDEO_CHUNK/8
     rep movsq
-    mov rax, (1 shl VIDEO_PARTS)-1
+    mov rax,-1
+    mov ecx,64
+    sub ecx,r9d
+    shr rax,cl
     cmp [video_mask], rax
     jne .done
     mov eax, [video_staging_seq]
     mov [video_remote_seq], eax
+    cmp [jpeg_in],0
+    je .raw
+    call jpeg_decode
+    test eax,eax
+    jz .done
+    mov [jpeg_show],1
+    jmp .received
+.raw:
+    mov [jpeg_show],0
     lea rsi, [video_staging]
     lea rdi, [video_remote_pixels]
     mov ecx, VIDEO_BYTES/8
     rep movsq
+.received:
     invoke GetTickCount64
     add rax, 2000
     mov [video_remote_until], rax
@@ -302,8 +394,11 @@ endp
 proc video_reset, owner
     mov [owner], rcx
     call video_close
+    mov [video_present], 0
     mov [screen_active], 0
     mov [video_requested], 0
+    mov [jpeg_peer],0
+    mov [jpeg_show],0
     mov [video_remote_seq], 0
     mov [video_remote_id], 0
     mov [video_mask], 0

@@ -4,7 +4,18 @@ WAVE_COMMUNICATIONS = 10h
 
 proc open_call_input, handle
     mov [handle], rcx
-    invoke waveInOpen, rcx, 0FFFFFFFFh, mic_format, 0, 0, WAVE_COMMUNICATIONS
+    fastcall device_find, 0
+    cmp eax, -1
+    je .automatic
+    cmp eax, -2
+    je .absent
+    invoke waveInOpen, [handle], eax, mic_format, 0, 0, 0
+    ret
+.absent:
+    mov eax, 2
+    ret
+.automatic:
+    invoke waveInOpen, [handle], 0FFFFFFFFh, mic_format, 0, 0, WAVE_COMMUNICATIONS
     test eax, eax
     jz .done
     invoke waveInOpen, [handle], 0FFFFFFFFh, mic_format, 0, 0, 0
@@ -13,10 +24,27 @@ proc open_call_input, handle
 endp
 
 proc open_call_output
-    invoke waveOutOpen, voice_out, 0FFFFFFFFh, mic_format, 0, 0, WAVE_COMMUNICATIONS
+    fastcall open_output_device, voice_out
+    ret
+endp
+
+proc open_output_device, handle
+    mov [handle], rcx
+    fastcall device_find, 1
+    cmp eax, -1
+    je .automatic
+    cmp eax, -2
+    je .absent
+    invoke waveOutOpen, [handle], eax, mic_format, 0, 0, 0
+    ret
+.absent:
+    mov eax, 2
+    ret
+.automatic:
+    invoke waveOutOpen, [handle], 0FFFFFFFFh, mic_format, 0, 0, WAVE_COMMUNICATIONS
     test eax, eax
     jz .done
-    invoke waveOutOpen, voice_out, 0FFFFFFFFh, mic_format, 0, 0, 0
+    invoke waveOutOpen, [handle], 0FFFFFFFFh, mic_format, 0, 0, 0
 .done:
     ret
 endp

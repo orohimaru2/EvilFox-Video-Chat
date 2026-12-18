@@ -2,46 +2,129 @@
 DISCOVERY_BYTES = 4 + 2 + 72 + 72
 DISCOVERY_MAGIC = 32444645h
 
-proc discovery_prepare uses rbx
-    invoke GetWindowTextW, [peer_edit], discovery_peer, 38
-    cmp eax, 36
-    jne .invalid
-    mov rax, qword [own_prefix]
-    cmp qword [discovery_peer], rax
-    jne .invalid
-    cmp word [local_id], 0
-    je .invalid
-    invoke lstrcmpW, discovery_peer, local_id
-    test eax, eax
-    jz .invalid
-    lea rbx, [discovery_peer+8]
-    mov ecx, 32
-.normalize:
-    movzx eax, word [rbx]
-    cmp eax, '0'
-    jb .invalid
-    cmp eax, '9'
-    jbe .next
-    or eax, 20h
-    cmp eax, 'a'
-    jb .invalid
-    cmp eax, 'f'
-    ja .invalid
-    mov [rbx], ax
+; Read one edit field without accepting a truncated prefix. The caller owns
+; 258 UTF-16 units. Whitespace is formatting, all other characters are checked.
+proc read_call_field uses rsi rdi, edit, dest
+    mov [dest],rdx
+    mov rsi,rdx
+    mov rdi,rdx
+    invoke GetWindowTextW,rcx,rdx,258
+    cmp eax,257
+    jae .long
 .next:
-    add rbx, 2
-    dec ecx
-    jnz .normalize
-    invoke lstrcmpW, discovery_peer, local_id
-    test eax, eax
-    jz .invalid
-    mov eax, 1
+    lodsw
+    test ax,ax
+    jz .end
+    cmp ax,32
+    je .next
+    cmp ax,0A0h
+    je .next
+    cmp ax,202Fh
+    je .next
+    cmp ax,9
+    jb .copy
+    cmp ax,13
+    jbe .next
+    cmp ax,'A'
+    jb .copy
+    cmp ax,'Z'
+    ja .copy
+    add ax,32
+.copy:
+    stosw
+    jmp .next
+.end:
+    mov word [rdi],0
+    sub rdi,[dest]
+    mov rax,rdi
+    shr rax,1
     ret
-.invalid:
-    xor eax, eax
+.long:
+    mov eax,-1
     ret
 endp
 
+proc validate_call_hex, text_ptr, count
+.next:
+    movzx eax,word [rcx]
+    cmp eax,'0'
+    jb .bad
+    cmp eax,'9'
+    jbe .digit
+    cmp eax,'a'
+    jb .bad
+    cmp eax,'f'
+    ja .bad
+.digit:
+    add rcx,2
+    dec edx
+    jnz .next
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+endp
+
+; Returns 36 for native IDs, 128 for a contact-only ID, or zero.
+proc peer_check
+    fastcall read_call_field,[peer_edit],peer_buffer
+    mov [input_hint],voice_id_error_label
+    mov [input_reason],1
+    test eax,eax
+    jz .bad
+    mov [input_hint],invalid_label
+    mov [input_reason],2
+    cmp eax,128
+    je .legacy
+    cmp eax,36
+    jne .bad
+    mov rax,qword [own_prefix]
+    cmp qword [peer_buffer],rax
+    jne .bad
+    mov [input_reason],3
+    fastcall validate_call_hex,peer_buffer+8,32
+    test eax,eax
+    jz .bad
+    mov [input_hint],own_error
+    mov [input_reason],5
+    cmp word [local_id],0
+    je .bad
+    invoke lstrcmpW,peer_buffer,local_id
+    mov [input_hint],own_not_peer
+    mov [input_reason],4
+    test eax,eax
+    jz .bad
+    mov eax,36
+    ret
+.legacy:
+    fastcall validate_call_hex,peer_buffer,128
+    test eax,eax
+    jz .bad
+    mov [input_hint],legacy_call_hint
+    mov [input_reason],6
+    mov eax,128
+    ret
+.bad:
+    xor eax,eax
+    ret
+endp
+
+proc discovery_prepare uses rsi rdi
+    call peer_check
+    cmp eax,36
+    jne .bad
+    lea rsi,[peer_buffer]
+    lea rdi,[discovery_peer]
+    mov ecx,37
+    rep movsw
+    invoke SetWindowTextW,[peer_edit],peer_buffer
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+endp
 proc discovery_open uses rbx rsi rdi
     invoke socket, 2, 2, 17
     cmp rax, -1
