@@ -11,18 +11,47 @@ VOICE_END = 2
 proc voice_start uses rbx, owner
     mov [owner], rcx
     mov [video_frame_id], 0
+    mov [voice_play_error_logged], 0
     mov [voice_by_id], 0
+    mov [voice_via_relay], 0
+    mov [voice_auto_relay], 0
+    mov [voice_explicit_relay], 0
     mov [voice_route_ready], 0
-    invoke GetWindowTextW, [voice_ip_edit], voice_ip_text, 16
+    cmp [route_visible], 0
+    je .automatic
+    invoke GetWindowTextW, [voice_ip_edit], voice_ip_text, 22
     test eax, eax
     jnz .manual_address
+.automatic:
     call discovery_prepare
     test eax, eax
-    jz .id_error
+    jz .relay_only
     mov [voice_by_id], 1
-    jmp .local_port
+    cmp word [saved_relay], 2
+    jne .automatic_port
+    mov [voice_auto_relay], 1
+.automatic_port:
+    mov word [voice_local+2], 0
+    jmp .key
+.relay_only:
+    cmp word [saved_relay], 2
+    jne .id_error
+    call use_saved_relay
+    mov word [voice_local+2], 0
+    jmp .key
 .manual_address:
-    invoke InetPtonW, 2, voice_ip_text, voice_remote+4
+    lea rdx, [voice_ip_text]
+    mov rax, qword [relay_prefix]
+    cmp qword [rdx], rax
+    jne .parse_address
+    mov eax, dword [relay_prefix+8]
+    cmp dword [rdx+8], eax
+    jne .parse_address
+    mov [voice_via_relay], 1
+    mov [voice_explicit_relay], 1
+    add rdx, 12
+.parse_address:
+    invoke InetPtonW, 2, rdx, voice_remote+4
     cmp eax, 1
     jne .address_error
     mov al, byte [voice_remote+4]
@@ -31,6 +60,14 @@ proc voice_start uses rbx, owner
     cmp al, 224
     jae .address_error
 .local_port:
+    cmp [voice_via_relay], 0
+    jne .ephemeral
+    cmp [voice_auto_relay], 0
+    je .read_local_port
+.ephemeral:
+    mov word [voice_local+2], 0
+    jmp .read_remote_port
+.read_local_port:
     invoke GetDlgItemInt, [owner], ID_VOICE_LOCAL, voice_port_valid, 0
     cmp eax, 1024
     jb .address_error
@@ -38,6 +75,7 @@ proc voice_start uses rbx, owner
     ja .address_error
     xchg al, ah
     mov word [voice_local+2], ax
+.read_remote_port:
     cmp [voice_by_id], 0
     jne .key
     invoke GetDlgItemInt, [owner], ID_VOICE_REMOTE, voice_port_valid, 0
@@ -53,33 +91,48 @@ proc voice_start uses rbx, owner
     jz .key_error
     invoke WSAStartup, 0202h, voice_wsa
     test eax, eax
-    jnz .cleanup_error
+    jnz .wsa_error
     mov [voice_wsa_open], 1
     invoke socket, 2, 2, 17
     cmp rax, -1
-    je .cleanup_error
+    je .socket_error
     mov [voice_socket], rax
     invoke bind, [voice_socket], voice_local, 16
     test eax, eax
-    jnz .cleanup_error
+    jnz .bind_error
     cmp [voice_by_id], 0
     jne .discovery
     invoke connect, [voice_socket], voice_remote, 16
     test eax, eax
-    jnz .cleanup_error
+    jnz .connect_error
     mov [voice_route_ready], 1
     jmp .nonblock
 .discovery:
+    mov [voice_bound_size], 16
+    invoke getsockname, [voice_socket], voice_bound, voice_bound_size
+    test eax, eax
+    jnz .bind_error
+    mov ax, word [voice_bound+2]
+    mov word [voice_local+2], ax
     call discovery_open
     test eax, eax
-    jz .cleanup_error
+    jnz .nonblock
+    cmp [voice_auto_relay], 0
+    je .cleanup_error
+    mov [voice_by_id], 0
+    mov [voice_auto_relay], 0
+    call use_saved_relay
+    invoke connect, [voice_socket], voice_remote, 16
+    test eax, eax
+    jnz .connect_error
+    mov [voice_route_ready], 1
 .nonblock:
     invoke ioctlsocket, [voice_socket], 8004667Eh, voice_nonblock
     test eax, eax
-    jnz .cleanup_error
+    jnz .socket_mode_error
     ; Ignore asynchronous ICMP port-unreachable on a connectionless call.
     invoke WSAIoctl, [voice_socket], 9800000Ch, voice_false, 4, 0, 0, voice_ioctl_bytes, 0, 0
-    invoke waveOutOpen, voice_out, 0FFFFFFFFh, mic_format, 0, 0, 0
+    call open_call_output
     test eax, eax
     jnz .audio_error
     lea rbx, [voice_output]
@@ -98,13 +151,20 @@ proc voice_start uses rbx, owner
     mov [mic_test], 0
     invoke SetTimer, [owner], VOICE_TIMER, 10, 0
     test rax, rax
-    jz .cleanup_error
+    jz .timer_error
     invoke GetTickCount64
     mov [voice_deadline], rax
     add [voice_deadline], 45000
+    add rax, 6000
+    mov [voice_auto_at], rax
     mov [voice_reconnecting], 0
     mov [voice_hello_at], 0
     mov [voice_state], voice_wait_label
+    cmp [voice_via_relay], 0
+    je .discovery_status
+    call relay_prepare
+    mov [voice_state], voice_relay_label
+.discovery_status:
     cmp [voice_by_id], 0
     je .started
     mov [voice_state], voice_discovery_label
@@ -112,18 +172,39 @@ proc voice_start uses rbx, owner
     fastcall voice_render, [owner]
     ret
 .id_error:
+    log_error log_peer_id, 0
     mov [voice_state], voice_id_error_label
     jmp .render
 .key_error:
     mov [voice_state], voice_key_error_label
     jmp .render
 .address_error:
+    log_error log_address, 0
     mov [voice_state], voice_address_error_label
     jmp .render
 .audio_error:
+    log_error log_playback, eax
     fastcall voice_stop, [owner]
     mov [voice_state], voice_device_error_label
     jmp .render
+.wsa_error:
+    log_error log_socket_start, eax
+    jmp .cleanup_error
+.socket_error:
+    log_socket log_socket_open
+    jmp .cleanup_error
+.bind_error:
+    log_socket log_socket_bind
+    jmp .cleanup_error
+.connect_error:
+    log_socket log_socket_connect
+    jmp .cleanup_error
+.socket_mode_error:
+    log_socket log_socket_mode
+    jmp .cleanup_error
+.timer_error:
+    invoke GetLastError
+    log_error log_call_timer, eax
 .cleanup_error:
     fastcall voice_stop, [owner]
     mov [voice_state], voice_network_error_label
@@ -135,7 +216,7 @@ endp
 proc voice_input_start uses rbx
     cmp [voice_in], 0
     jne .active
-    invoke waveInOpen, voice_in, 0FFFFFFFFh, mic_format, 0, 0, 0
+    fastcall open_call_input, voice_in
     test eax, eax
     jnz .failed
     lea rbx, [voice_input]
@@ -162,8 +243,12 @@ proc voice_input_start uses rbx
     mov eax, 1
     ret
 .cleanup:
+    log_error log_capture, eax
     call voice_input_stop
+    jmp .return_failure
 .failed:
+    log_error log_capture, eax
+.return_failure:
     xor eax, eax
     ret
 endp
@@ -224,6 +309,7 @@ proc voice_stop uses rbx, owner
 .done:
     call voice_crypto_stop
     mov [voice_connected], 0
+    call chat_reset
     mov [voice_reconnecting], 0
     mov [voice_state], voice_idle_label
     cmp [mic_test], 0
@@ -244,7 +330,17 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     mov r12, rax
     cmp r12, [voice_deadline]
     jae .timeout
+    cmp [voice_auto_relay], 0
+    je .poll_route
+    cmp r12, [voice_auto_at]
+    jb .poll_route
+    fastcall try_automatic_relay, [owner]
+    cmp [voice_socket], -1
+    je .done
+.poll_route:
     fastcall discovery_poll, r12
+    fastcall relay_poll, r12
+    fastcall chat_poll, r12
     cmp [voice_route_ready], 0
     je .done
     cmp r12, [voice_hello_at]
@@ -275,6 +371,8 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     cmp [voice_connected], 0
     jne .next_packet
     mov [voice_connected], 1
+    call remember_relay
+    mov [voice_auto_relay], 0
     call discovery_close
     mov [voice_reconnecting], 0
     mov [voice_state], voice_live_label
@@ -296,6 +394,14 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
 .audio:
     cmp [voice_connected], 0
     je .next_packet
+    cmp byte [voice_rx+4], CHAT_DATA
+    je .chat
+    cmp byte [voice_rx+4], CHAT_ACK
+    jne .media
+.chat:
+    call chat_receive
+    jmp .next_packet
+.media:
     cmp byte [voice_rx+4], VIDEO_DATA
     jne .play_audio
     fastcall video_receive, [owner]
@@ -316,7 +422,15 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     lea rdi, [rbx+48]
     mov ecx, VOICE_BYTES/8
     rep movsq
+    lea rcx, [rbx+48]
+    fastcall apply_playback_volume, rcx
     invoke waveOutWrite, [voice_out], rbx, 48
+    test eax, eax
+    jz .next_packet
+    cmp [voice_play_error_logged], 0
+    jne .next_packet
+    mov [voice_play_error_logged], 1
+    log_error log_playback_write, eax
 .next_packet:
     dec r13d
     jnz .packet
@@ -350,6 +464,7 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
 .done:
     ret
 .mic_error:
+    log_error log_capture_write, eax
     call voice_input_stop
     mov [mic_muted], 1
     mov [mic_state], mic_error_label
@@ -369,6 +484,7 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     je .expire
     mov [voice_connected], 0
     mov [voice_reconnecting], 1
+    log_error log_call_lost, 0
     lea rax, [r12+180000]
     mov [voice_deadline], rax
     call voice_input_stop
@@ -377,6 +493,26 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     fastcall voice_update_input, [owner]
     ret
 .expire:
+    cmp [voice_reconnecting], 0
+    jne .general_timeout
+    cmp [voice_via_relay], 0
+    jne .relay_timeout
+    cmp [voice_by_id], 0
+    je .general_timeout
+    log_error log_discovery_timeout, 0
+    jmp .close_timeout
+.relay_timeout:
+    mov rax, qword [relay_cookie]
+    or rax, qword [relay_cookie+8]
+    jnz .relay_peer_timeout
+    log_error log_relay_timeout, 0
+    jmp .close_timeout
+.relay_peer_timeout:
+    log_error log_relay_peer, 0
+    jmp .close_timeout
+.general_timeout:
+    log_error log_call_timeout, 0
+.close_timeout:
     fastcall voice_stop, [owner]
     mov [voice_state], voice_timeout_label
 .render:
@@ -417,10 +553,23 @@ proc voice_render uses rbx, owner
     je .idle
     xor ebx, ebx
 .idle:
+    call chat_render
     invoke EnableWindow, [voice_call_button], ebx
     invoke EnableWindow, [video_call_button], ebx
     movzx eax, [voice_connected]
+    invoke EnableWindow, [screen_button], eax
+    movzx eax, [voice_connected]
+    lea rdx, [share_label]
+    cmp [screen_active], 0
+    je .screen_text
+    xor eax, eax
+    lea rdx, [screen_stop_label]
+.screen_text:
+    mov ecx, [ui_language]
+    mov rdx, [rdx+rcx*8]
+    mov [screen_caption], rdx
     invoke EnableWindow, [video_camera_button], eax
+    invoke SetWindowTextW, [screen_button], [screen_caption]
     invoke EnableWindow, [mic_test_button], ebx
     invoke EnableWindow, [voice_ip_edit], ebx
     invoke EnableWindow, [peer_edit], ebx

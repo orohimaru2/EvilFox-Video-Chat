@@ -73,6 +73,7 @@ proc discovery_open uses rbx rsi rdi
     mov eax, 1
     ret
 .failed:
+    log_socket log_discovery
     call discovery_close
     xor eax, eax
     ret

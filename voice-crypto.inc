@@ -48,13 +48,22 @@ endp
 proc voice_crypto_start
     invoke GetWindowTextW, [voice_key_edit], voice_key_text, 34
     cmp eax, 32
-    jne .failed
+    jne .format_error
     mov [voice_secret_size], 16
     invoke CryptStringToBinaryW, voice_key_text, 32, 12, voice_secret, voice_secret_size, 0, 0
     test eax, eax
-    jz .failed
+    jz .format_error
     cmp [voice_secret_size], 16
-    jne .failed
+    jne .format_error
+    cmp [voice_via_relay], 0
+    jne .derive_relay
+    cmp [voice_auto_relay], 0
+    je .media_key
+.derive_relay:
+    call relay_key
+    test eax, eax
+    jnz .failed
+.media_key:
     invoke BCryptOpenAlgorithmProvider, voice_aes, voice_aes_name, 0, 0
     test eax, eax
     jnz .failed
@@ -75,7 +84,12 @@ proc voice_crypto_start
     call voice_clear_secret
     mov eax, 1
     ret
+.format_error:
+    log_error log_key_format, 0
+    jmp .close
 .failed:
+    log_error log_cng, eax
+.close:
     call voice_crypto_stop
     xor eax, eax
     ret
@@ -128,6 +142,19 @@ endp
 
 proc voice_receive
     invoke recv, [voice_socket], voice_wire_rx, VOICE_ENVELOPE+VOICE_AUDIO_BYTES+1, 0
+    cmp eax, 20
+    jne .voice_packet
+    cmp [voice_via_relay], 0
+    je .invalid
+    cmp dword [voice_wire_rx], RELAY_CHALLENGE_MAGIC
+    jne .invalid
+    mov rax, qword [voice_wire_rx+4]
+    mov qword [relay_cookie], rax
+    mov rax, qword [voice_wire_rx+12]
+    mov qword [relay_cookie+8], rax
+    mov [relay_next], 0
+    jmp .invalid
+.voice_packet:
     cmp eax, VOICE_ENVELOPE+VOICE_CONTROL_BYTES
     je .decrypt
     cmp eax, VOICE_ENVELOPE+VOICE_AUDIO_BYTES

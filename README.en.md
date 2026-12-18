@@ -1,4 +1,4 @@
-# EvilFox Video Chat 2.1.0 for Windows x64 (FASM)
+# EvilFox Video Chat 2.2.0 for Windows x64 (FASM)
 
 [Русский](README.md) · **English**
 
@@ -35,17 +35,50 @@ $env:INCLUDE = 'C:\fasm\INCLUDE'
 - Paste or copy a peer ID, validate its format, and save one peer ID in your Windows profile.
 - The app creates a persistent EvilFox ID beginning with `fox-` on first launch. Other FASM clients can find it on the same local network.
 - **Support** opens the project's Lava support page in a browser.
-- **Sound** and **Mixer** open Windows audio settings. **Share screen** is currently disabled.
+- Adjust incoming call volume directly in EvilFox without changing the system volume.
 - The controls below the call area let you test your microphone, see its peak level, and stop capture. During a call, you can mute the microphone while continuing to hear the other person.
 - **Settings** includes language and audio options. Switch between Russian and English without restarting. The app saves your selection in your Windows profile.
 - Set a nickname below the call area. In **Settings**, hide it from your tile, choose a PNG, JPEG, or BMP avatar, or restore the default. The app stores the profile and avatar path locally. If you move the image file, select it again.
 - **UDP test** sends an IPv4 STUN request to `stun.l.google.com:19302` in the background and shows the IP address and port the server observed. A direct call still depends on the route between the two peers.
+
+## Automatic routing and audio
+
+With a peer EvilFox ID, the client first looks for the other person on
+the local network. If the call has not connected after about six seconds,
+the client tries a saved relay when available. With no peer ID, it can
+use the saved relay immediately. Both participants need the same shared key.
+
+The client opens the default Windows communications devices and falls
+back to the regular Windows default devices if necessary. It selects the
+devices again when the microphone reopens or a new call starts. Use
+the slider or **−** and **+** in **EvilFox audio** to adjust incoming volume from 0 to 100%. The client saves the level in your profile.
 
 ## Call by EvilFox ID on a local network
 
 1. Exchange EvilFox IDs. Enter the other person's ID on both clients and leave the IPv4 field blank.
 2. On one client, select **Generate** next to **Shared key**. Send the key over a private channel and paste it into **Shared key** on the other client.
 3. On both clients, select **Audio call** or **Video call**. The app discovers the address and port automatically. The local network must allow IPv4 multicast between devices.
+
+## Call over the internet through a relay
+
+1. On a publicly reachable IPv4 server with Node.js, run `node relay.mjs`.
+   Allow inbound UDP 45671 in the firewall and hosting settings. Set
+   `EVILFOX_RELAY_PORT` before starting the server to use a different port.
+2. In both clients, open **Settings → Advanced network settings** and enter `relay:SERVER_IP` in the IPv4 field, for example
+   `relay:203.0.113.10`, replacing the example with your server's address.
+   Set **Peer port** to the relay's UDP port. The client picks its own
+   local port. Participants do not need to forward ports if outbound
+   UDP to the server is available.
+3. On one client, select **Generate** next to **Shared key**. Send the
+   new random key to the other person privately. Both clients must use
+   the same relay address, port, and key. Select **Audio call** or
+   **Video call** on both devices.
+
+After a successful call, the client remembers the relay for automatic routing. Use **Settings → Forget saved relay** to clear it. For manual direct IPv4, first open **Advanced network settings**.
+
+The relay forwards encrypted packets. It does not receive the
+encryption key. The relay operator can see participant IP addresses
+and traffic metadata. This mode requires UDP access to the relay.
 
 ## Call directly over IPv4
 
@@ -56,7 +89,11 @@ $env:INCLUDE = 'C:\fasm\INCLUDE'
 
 You can turn the camera and microphone on or off independently. Video requires a camera compatible with Windows Video for Windows (AVICap) and runs at up to five frames per second at 128 × 96. If the camera is unavailable, the audio call continues. After a connection loss, turn the camera back on manually.
 
-ID discovery works on the local network. Calls between networks require a reachable IPv4 address and UDP port. Global ID discovery, automatic NAT traversal, calls with the Electron client, screen sharing, chat, and file transfers are unavailable in this build.
+On two 2.2.0 clients, open Chat below the video and press Enter to send up to 300 UTF-16 code units. Sent messages appear after acknowledgement. History clears when the call ends.
+
+Screen shares the entire primary monitor including notifications after confirmation, replacing camera video at 128 × 96 and up to 5 fps. Hide sensitive information first. Stop restores the previous camera mode. Sharing stops on disconnection.
+
+ID discovery works on the local network. Calls between networks can use a relay or a reachable peer IPv4 address and UDP port. Global ID discovery, automatic NAT traversal, calls with the Electron client, and file transfers are unavailable in this build.
 
 ## Windows updates
 
@@ -67,3 +104,15 @@ The client checks [GitHub Releases](https://github.com/orohimaru2/EvilFox-Video-
 - **Later** postpones the decision until the next check.
 
 A public release must include an uploaded `EvilFoxNative.exe` with a SHA-256 digest in GitHub's release metadata. Use a tag such as `v2.0.1` or `v2.0.1-beta` and matching version information in the EXE. Updates use Windows PowerShell and require write access to the client folder.
+
+## Error log
+
+Choose **Settings → Open error log**. The first recorded failure
+creates `%LOCALAPPDATA%\EvilFox\errors.log`. Each entry includes a UTC
+timestamp, the operation that failed, and a numeric code when Windows
+or the network service provides one. The log covers connection, relay,
+STUN, camera, audio, and update errors.
+
+The log stays on the device. It contains no call keys, peer IDs,
+network addresses, or call content. Once it reaches 256 KiB, the next
+entry starts the file over.

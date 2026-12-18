@@ -44,7 +44,11 @@ proc update_launch uses rbx, manual
     invoke SetEnvironmentVariableW, update_manual_var, rdx
     invoke CreateProcessW, update_powershell, update_command, 0, 0, 0, 08000000h, 0, 0, update_startup, update_child
     test eax, eax
-    jz .clear_environment
+    jnz .process_started
+    invoke GetLastError
+    log_error log_update_launch, eax
+    jmp .clear_environment
+.process_started:
     mov rax, qword [update_child]
     mov [update_process], rax
     invoke CloseHandle, qword [update_child+8]

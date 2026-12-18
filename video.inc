@@ -173,6 +173,7 @@ proc video_toggle, owner
     mov [voice_state], video_live_label
     jmp .render
 .error:
+    log_error log_camera, 0
     mov [voice_state], video_error_label
 .render:
     fastcall voice_render, [owner]
@@ -193,19 +194,33 @@ proc video_poll uses rbx rsi rdi, owner
     fastcall video_hide_remote, [owner]
     invoke GetTickCount64
 .capture:
+    cmp [screen_active], 0
+    jne .due
     cmp [video_camera], 0
     je .done
+.due:
     cmp rax, [video_next]
     jb .done
     add rax, 200
     mov [video_next], rax
     mov [video_ready], 0
+    cmp [screen_active], 0
+    je .camera_frame
+    call screen_grab
+    cmp [video_ready], 0
+    jne .frame
+    fastcall screen_toggle, [owner]
+    mov [voice_state], screen_failure
+    fastcall voice_render, [owner]
+    ret
+.camera_frame:
     invoke SendMessageW, [video_camera], CAP_GRAB, 0, 0
     cmp [video_ready], 0
     jne .frame
     inc [video_empty_frames]
     cmp [video_empty_frames], 5
     jb .done
+    log_error log_camera_frames, 0
     call video_close
     fastcall voice_send, video_off_packet, VOICE_CONTROL_BYTES
     mov [voice_state], video_error_label
@@ -287,6 +302,7 @@ endp
 proc video_reset, owner
     mov [owner], rcx
     call video_close
+    mov [screen_active], 0
     mov [video_requested], 0
     mov [video_remote_seq], 0
     mov [video_remote_id], 0
