@@ -4,6 +4,10 @@ book_dialog dq 0
 book_pick dq 0
 book_count dd 0
 book_selected dd -1
+book_query rw 65
+bilingual book_find, 'Поиск по имени или ID', 'Search name or ID'
+bilingual book_none, 'Совпадений нет. Измените запрос или нажмите «Новый».', 'No matches. Try another search or click New.'
+bilingual book_matches, 'Выберите контакт в списке для звонка.', 'Choose a contact from the list to call.'
 book_size dd 0
 book_lock dq 0
 align 8
