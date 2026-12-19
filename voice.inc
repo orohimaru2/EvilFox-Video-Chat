@@ -176,6 +176,12 @@ proc voice_start uses rbx, owner
     je .started
     mov [voice_state], voice_discovery_label
 .started:
+    mov rdx,[book_pick]
+    test rdx,rdx
+    jz @f
+    add rdx,BOOK_NAME
+    invoke lstrcpyW,call_name,rdx
+@@:
     fastcall voice_render, [owner]
     ret
 .id_error:
@@ -319,6 +325,9 @@ proc voice_stop uses rbx, owner
 .done:
     call voice_crypto_stop
     mov [voice_connected], 0
+    mov [call_started],0
+    mov [clock_next],0
+    mov word [call_name],0
     call chat_reset
     mov [voice_reconnecting], 0
     mov [voice_state], voice_idle_label
@@ -332,12 +341,61 @@ proc voice_stop uses rbx, owner
     ret
 endp
 
+proc refresh_call_clock, now
+    cmp rcx,[clock_next]
+    jb .done
+    cmp [voice_connected],0
+    je .retry
+    mov rax,rcx
+    sub rax,[call_started]
+    xor edx,edx
+    mov r8d,1000
+    div r8
+    add rcx,1000
+    sub rcx,rdx
+    mov [clock_next],rcx
+    xor edx,edx
+    mov ecx,60
+    div ecx
+    mov r10d,edx
+    xor edx,edx
+    div ecx
+    mov r9d,edx
+    mov r8d,eax
+    invoke wsprintfW,duration_text,duration_format,r8,r9,r10
+    jmp .paint
+.retry:
+    cmp [voice_reconnecting],0
+    je .done
+    mov rax,[voice_deadline]
+    sub rax,rcx
+    jbe .done
+    add rax,999
+    xor edx,edx
+    mov r8d,1000
+    div r8
+    lea rcx,[rcx+rdx+1]
+    mov [clock_next],rcx
+    xor edx,edx
+    mov ecx,60
+    div ecx
+    mov r8d,eax
+    mov r9d,edx
+    mov eax,[ui_language]
+    invoke wsprintfW,duration_text,qword [retry_time+rax*8],r8,r9
+.paint:
+    invoke InvalidateRect,[main_window],clock_rect,0
+.done:
+    ret
+endp
+
 proc voice_poll uses rbx rsi rdi r12 r13, owner
     mov [owner], rcx
     cmp [voice_socket], -1
     je .done
     invoke GetTickCount64
     mov r12, rax
+    fastcall refresh_call_clock,r12
     cmp r12, [voice_deadline]
     jae .timeout
     cmp [voice_auto_relay], 0
@@ -389,6 +447,12 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     cmp [voice_connected], 0
     jne .next_packet
     mov [voice_connected], 1
+    cmp [call_started],0
+    jne @f
+    mov [call_started],r12
+@@:
+    mov [clock_next],0
+    fastcall refresh_call_clock,r12
     call remember_relay
     mov [voice_auto_relay], 0
     call discovery_close
@@ -508,6 +572,8 @@ proc voice_poll uses rbx rsi rdi r12 r13, owner
     log_error log_call_lost, 0
     lea rax, [r12+180000]
     mov [voice_deadline], rax
+    mov [clock_next],0
+    fastcall refresh_call_clock,r12
     call voice_input_stop
     fastcall video_reset, [owner]
     mov [voice_state], voice_reconnect_label

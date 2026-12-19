@@ -200,6 +200,27 @@ start:
     jz .finished
     cmp [msg.message], WM_KEYDOWN
     jne .dialog
+    cmp [msg.wParam], VK_ESCAPE
+    jne .shortcut
+    cmp [chat_visible],0
+    je .dialog
+    invoke SendMessageW,[main_window],WM_COMMAND,ID_CHAT,0
+    invoke SetFocus,[chat_button]
+    jmp .messages
+.shortcut:
+    cmp [msg.wParam],'M'
+    jne .enter
+    invoke GetKeyState,VK_CONTROL
+    test ax,8000h
+    jz .dialog
+    invoke GetKeyState,VK_SHIFT
+    test ax,8000h
+    jz .dialog
+    test [msg.lParam],40000000h
+    jnz .messages
+    invoke SendMessageW,[main_window],WM_COMMAND,ID_MIC_MUTE,0
+    jmp .messages
+.enter:
     cmp [msg.wParam], VK_RETURN
     jne .dialog
     invoke GetFocus
@@ -323,7 +344,7 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     control button_class, nick_save_label, WS_TABSTOP or BS_OWNERDRAW, 541, 573, 144, 32, ID_SAVE_NICK, 0
     control button_class, mic_test_label, WS_TABSTOP or BS_OWNERDRAW, 41, 631, 179, 33, ID_MIC_TEST, mic_test_button
     control button_class, mic_mute_label, WS_TABSTOP or BS_OWNERDRAW, 171, 511, 147, 35, ID_MIC_MUTE, mic_mute_button
-    control static_class, mic_idle_label, SS_LEFT, 239, 637, 443, 24, ID_MIC_STATUS, mic_status
+    control static_class, mic_idle_label, SS_LEFT, 236, 637, 260, 24, ID_MIC_STATUS, mic_status
     control button_class, audio_call_label, WS_TABSTOP or BS_OWNERDRAW, 41, 673, 205, 35, ID_AUDIO_CALL, voice_call_button
     control button_class, video_call_label, WS_TABSTOP or BS_OWNERDRAW, 255, 673, 205, 35, ID_VIDEO_CALL, video_call_button
     control button_class, camera_label, WS_TABSTOP or BS_OWNERDRAW, 324, 511, 120, 35, ID_CAMERA, video_camera_button
@@ -512,7 +533,23 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     paint_label stage_camera_icon, 327, 202, 400, 275, DT_CENTER or DT_VCENTER
 .stage_chrome:
     invoke DrawIconEx, rsi, 24, 9, [window_class.hIcon], 34, 34, 0, 0, 3
+    cmp word [call_name],0
+    je .short_caption
+    cmp [chat_visible],0
+    jne .short_caption
+    paint_box card_brush,43,117,320,150,13
+    jmp .caption_done
+.short_caption:
     paint_box card_brush, 43, 117, 190, 150, 13
+.caption_done:
+    cmp [chat_visible],0
+    jne .badge_done
+    cmp [voice_connected],0
+    je .badge_done
+    cmp [mic_muted],0
+    je .badge_done
+    paint_box danger_brush,454,117,680,150,13
+.badge_done:
     cmp [voice_connected], 0
     jne .live_dot
     cmp [voice_socket], -1
@@ -564,13 +601,40 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
 .advanced_heading:
     paint_label route_heading, 737, 523, 998, 545, DT_LEFT
 .panel_heading_done:
+    invoke SelectObject,rsi,[body_font]
+    invoke SetTextColor,rsi,MUTED
+    paint_label mute_shortcut,498,631,685,664,DT_RIGHT or DT_VCENTER
     invoke SetTextColor, rsi, FOREGROUND
     invoke SelectObject, rsi, [heading_font]
     paint_label preview_label, 24, 46, 680, 90, DT_LEFT
     invoke SelectObject, rsi, [body_font]
+    cmp [chat_visible],0
+    jne .no_mute_badge
+    cmp [voice_connected],0
+    je .no_mute_badge
+    cmp [mic_muted],0
+    je .no_mute_badge
+    paint_label mic_muted_label,456,117,678,150,DT_CENTER or DT_VCENTER
+.no_mute_badge:
     cmp [chat_visible], 0
     je .peer_header
+    cmp word [call_name],0
+    je @f
+    paint_label call_name_label,55,117,182,150,DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX
+    jmp .chat_hint
+@@:
     paint_label chat_label, 55, 125, 185, 151, DT_LEFT
+.chat_hint:
+    invoke SetTextColor,rsi,MUTED
+    paint_label chat_keys,195,117,560,150,DT_CENTER or DT_VCENTER
+    invoke GetWindowTextLengthW,[chat_input]
+    mov ebx,eax
+    cmp eax,CHAT_LIMIT
+    jb @f
+    invoke SetTextColor,rsi,CAUTION
+@@:
+    invoke wsprintfW,chat_count_text,chat_count_format,ebx,CHAT_LIMIT
+    paint_label chat_count_label,565,117,675,150,DT_RIGHT or DT_VCENTER
     jmp .stage_footer
 .peer_header:
     cmp [preview_active], 0
@@ -578,7 +642,13 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     paint_label preview_label_local, 55, 125, 185, 151, DT_LEFT
     jmp .stage_footer
 @@:
+    cmp word [call_name],0
+    je @f
+    paint_label call_name_label,55,117,309,150,DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX
+    jmp .peer_painted
+@@:
     paint_label peer_caption, 55, 125, 185, 151, DT_LEFT
+.peer_painted:
     paint_box field_brush, 550, 456, 667, 481, 10
     cmp [nick_hidden], 0
     jne .self_default
@@ -611,11 +681,11 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     jmp .end_paint
 .footer_live:
     invoke SetTextColor, rsi, MINT
-    paint_label footer_live, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
+    paint_label duration_label, 60, 516, 167, 542, DT_LEFT or DT_VCENTER
     jmp .end_paint
 .footer_reconnecting:
     invoke SetTextColor, rsi, CAUTION
-    paint_label footer_reconnecting, 60, 516, 167, 542, DT_LEFT or DT_VCENTER or DT_END_ELLIPSIS
+    paint_label duration_label, 60, 516, 167, 542, DT_LEFT or DT_VCENTER
     jmp .end_paint
 .footer_pending:
     invoke SetTextColor, rsi, CAUTION
@@ -843,6 +913,15 @@ proc window_proc uses rbx rsi rdi, hwnd, event, wparam, lparam
     call tone_play
     jmp .done
 .regular:
+    cmp eax,ID_CHAT_INPUT
+    jne .regular_action
+    cmp word [wparam+2],EN_CHANGE
+    jne .done
+    cmp [chat_visible],0
+    je .done
+    invoke InvalidateRect,[hwnd],chat_count_rect,0
+    jmp .done
+.regular_action:
     cmp eax,ID_BOOK
     jne @f
     call book_open
@@ -1510,6 +1589,15 @@ align 2
 video_remote_visible db 0
 video_empty_frames db 0
 video_rect RECT 32, 107, 693, 501
+call_name rw 33
+call_name_label dq call_name,call_name
+call_started dq 0
+clock_next dq 0
+duration_label dq duration_text,duration_text
+duration_text rw 48
+duration_format du '%02u:%02u:%02u',0
+bilingual retry_time, 'Связь %u:%02u', 'Retry %u:%02u'
+clock_rect RECT 55,512,169,545
 voice_visual_rect RECT 32, 107, 695, 548
 video_preferred dd 40, 320, 240
                 dw 1, 24
@@ -1671,6 +1759,12 @@ chat_send_button dq 0
 chat_retry dq 0
 chat_last dd 0
 chat_sequence dd 0
+bilingual mute_shortcut, 'Микрофон  Ctrl+Shift+M', 'Microphone  Ctrl+Shift+M'
+bilingual chat_keys, 'Enter — отправить     Esc — к звонку', 'Enter to send     Esc to return'
+chat_count_rect RECT 560,116,680,152
+chat_count_label dq chat_count_text,chat_count_text
+chat_count_format du '%u / %u',0
+chat_count_text rw 24
 chat_visible dd 0
 chat_unread dd 0
 chat_pending db 0
@@ -1964,11 +2058,11 @@ import kernel32, LocalFree,'LocalFree', GetModuleHandleW, 'GetModuleHandleW', Ex
        GetFileAttributesW, 'GetFileAttributesW', GetLastError, 'GetLastError', GetSystemTime, 'GetSystemTime', \
        CreateFileW, 'CreateFileW', GetFileSizeEx, 'GetFileSizeEx', SetFilePointer, 'SetFilePointer', \
        SetEndOfFile, 'SetEndOfFile', WriteFile, 'WriteFile'
-import user32, DialogBoxParamW,'DialogBoxParamW', EndDialog,'EndDialog', SetDlgItemTextW,'SetDlgItemTextW', \
+import user32, GetKeyState,'GetKeyState',DialogBoxParamW,'DialogBoxParamW', EndDialog,'EndDialog', SetDlgItemTextW,'SetDlgItemTextW', \
        GetDlgItemTextW,'GetDlgItemTextW', SendDlgItemMessageW,'SendDlgItemMessageW', RegisterClassExW, 'RegisterClassExW', CreateWindowExW, 'CreateWindowExW', ShowWindow, 'ShowWindow', \
        GetMessageW, 'GetMessageW', TranslateMessage, 'TranslateMessage', DispatchMessageW, 'DispatchMessageW', \
        DefWindowProcW, 'DefWindowProcW', LoadCursorW, 'LoadCursorW', SendMessageW, 'SendMessageW', \
-       GetWindowTextW, 'GetWindowTextW', SetWindowTextW, 'SetWindowTextW', PostQuitMessage, 'PostQuitMessage', \
+       GetWindowTextLengthW,'GetWindowTextLengthW',GetWindowTextW, 'GetWindowTextW', SetWindowTextW, 'SetWindowTextW', PostQuitMessage, 'PostQuitMessage', \
        MessageBoxW, 'MessageBoxW', IsDialogMessageW, 'IsDialogMessageW', \
        BeginPaint, 'BeginPaint', EndPaint, 'EndPaint', DrawTextW, 'DrawTextW', \
        EnableWindow, 'EnableWindow', PostMessageW, 'PostMessageW', wsprintfW, 'wsprintfW', wsprintfA, 'wsprintfA', \
@@ -2000,7 +2094,7 @@ import bcrypt, BCryptGenRandom, 'BCryptGenRandom', BCryptHash, 'BCryptHash', BCr
 import avicap32, capGetDriverDescriptionW, 'capGetDriverDescriptionW', capCreateCaptureWindowW, 'capCreateCaptureWindowW'
 import crypt32, CryptProtectData,'CryptProtectData',CryptUnprotectData,'CryptUnprotectData', CryptStringToBinaryW, 'CryptStringToBinaryW', CryptBinaryToStringW, 'CryptBinaryToStringW'
 import comdlg32, GetOpenFileNameW, 'GetOpenFileNameW'
-import shlwapi, SHCreateMemStream,'SHCreateMemStream'
+import shlwapi, StrStrIW,'StrStrIW',SHCreateMemStream,'SHCreateMemStream'
 import gdiplus, GdipCreateBitmapFromScan0,'GdipCreateBitmapFromScan0',GdipSaveImageToStream,'GdipSaveImageToStream', \
        GdipLoadImageFromStream,'GdipLoadImageFromStream',GdipGetImageWidth,'GdipGetImageWidth',GdipGetImageHeight,'GdipGetImageHeight', \
        GdipGetImageGraphicsContext,'GdipGetImageGraphicsContext', \

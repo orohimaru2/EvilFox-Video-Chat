@@ -102,20 +102,50 @@ proc book_store uses rbx
     ret
 endp
 
-proc book_list uses rbx rsi
+proc book_actions uses rbx, enabled
+    mov ebx,ecx
+    invoke GetDlgItem,[book_dialog],306
+    invoke EnableWindow,rax,ebx
+    invoke GetDlgItem,[book_dialog],307
+    invoke EnableWindow,rax,ebx
+    invoke GetDlgItem,[book_dialog],308
+    invoke EnableWindow,rax,ebx
+    ret
+endp
+
+proc book_list uses rbx rsi rdi
+    invoke GetDlgItemTextW,[book_dialog],314,book_query,65
+    xor edi,edi
     invoke SendDlgItemMessageW,[book_dialog],301,LB_RESETCONTENT,0,0
     xor ebx,ebx
     lea rsi,[book_data]
 .next:
     cmp ebx,[book_count]
     jae .done
+    cmp word [book_query],0
+    je .match
+    lea rcx,[rsi+BOOK_NAME]
+    invoke StrStrIW,rcx,book_query
+    test rax,rax
+    jnz .match
+    invoke StrStrIW,rsi,book_query
+    test rax,rax
+    jz .skip
+.match:
     lea r8,[rsi+BOOK_NAME]
     invoke wsprintfW,book_line,book_line_format,r8,rsi
     invoke SendDlgItemMessageW,[book_dialog],301,LB_ADDSTRING,0,book_line
+    test eax,eax
+    js .skip
+    mov r9d,eax
+    invoke SendDlgItemMessageW,[book_dialog],301,LB_SETITEMDATA,r9,rbx
+    inc edi
+.skip:
     inc ebx
     add rsi,BOOK_SLOT
     jmp .next
 .done:
+    mov eax,edi
     ret
 endp
 
@@ -129,12 +159,39 @@ proc book_proc uses rbx rsi rdi, hwnd, event, wp, lp
     movzx eax,r8w
     cmp eax,IDCANCEL
     je .close
+    cmp eax,314
+    jne .list
+    shr r8d,16
+    cmp r8w,EN_CHANGE
+    jne .ignore
+    cmp [book_selected],-1
+    je .filter
+    invoke SetDlgItemTextW,[book_dialog],302,blank_text
+    invoke SetDlgItemTextW,[book_dialog],303,blank_text
+    invoke SetDlgItemTextW,[book_dialog],304,blank_text
+    invoke SendDlgItemMessageW,[book_dialog],303,EM_SETREADONLY,0,0
+.filter:
+    mov [book_selected],-1
+    fastcall book_actions,0
+    call book_list
+    test eax,eax
+    jz .empty
+    book_text 313,book_matches
+    jmp .handled
+.empty:
+    book_text 313,book_none
+    jmp .handled
+.list:
     cmp eax,301
     jne .buttons
     shr r8d,16
     cmp r8w,LBN_SELCHANGE
     jne .ignore
     invoke SendDlgItemMessageW,[book_dialog],301,LB_GETCURSEL,0,0
+    test eax,eax
+    js .handled
+    mov r9d,eax
+    invoke SendDlgItemMessageW,[book_dialog],301,LB_GETITEMDATA,r9,0
     cmp eax,[book_count]
     jae .handled
     mov [book_selected],eax
@@ -157,6 +214,9 @@ proc book_proc uses rbx rsi rdi, hwnd, event, wp, lp
     mov [book_dialog],rcx
     mov eax,[ui_language]
     invoke SetWindowTextW,[book_dialog],qword [book_header+rax*8]
+    book_text 315,book_find
+    invoke SendDlgItemMessageW,[book_dialog],314,EM_SETLIMITTEXT,64,0
+    fastcall book_actions,0
     book_text 310,book_name
     book_text 311,id_label
     book_text 312,voice_key_label
@@ -180,6 +240,8 @@ proc book_proc uses rbx rsi rdi, hwnd, event, wp, lp
     jmp .handled
 .new:
     mov [book_selected],-1
+    fastcall book_actions,0
+    invoke SetDlgItemTextW,[book_dialog],314,blank_text
     invoke SendDlgItemMessageW,[book_dialog],301,LB_SETCURSEL,-1,0
     invoke SetDlgItemTextW,[book_dialog],302,blank_text
     invoke SetDlgItemTextW,[book_dialog],303,blank_text
@@ -190,6 +252,7 @@ proc book_proc uses rbx rsi rdi, hwnd, event, wp, lp
     invoke SetFocus,rax
     jmp .handled
 .show:
+    fastcall book_actions,1
     imul ebx,[book_selected],BOOK_SLOT
     add rbx,book_data
     lea r8,[rbx+BOOK_NAME]
@@ -275,7 +338,10 @@ proc book_proc uses rbx rsi rdi, hwnd, event, wp, lp
     call book_store
     test eax,eax
     jz .failed
+    mov [book_selected],-1
+    invoke SetDlgItemTextW,[book_dialog],314,blank_text
     call book_list
+    fastcall book_actions,1
     mov [book_selected],ebx
     invoke SendDlgItemMessageW,[book_dialog],301,LB_SETCURSEL,rbx,0
     invoke SendDlgItemMessageW,[book_dialog],303,EM_SETREADONLY,1,0
