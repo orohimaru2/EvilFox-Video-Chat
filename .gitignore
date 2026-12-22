@@ -1,4 +1,4 @@
-*.exe
-*.log
-*.zip
-*.tmp
+node_modules/
+.env
+.env.*.tmp
+backups/
