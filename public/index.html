@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EvilFox Meet</title>
+<link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/style.css">
+<header><a class="brand" href="/"><img src="/mark.svg" alt="">EvilFox <em>Meet</em></a>
+<button id="inbox">Чаты</button><button id="settings">Настройки</button>
+
+<span id="timer" hidden></span>
+<button id="copy">Пригласить</button><a href="/" id="new" hidden>Новая комната</a></header>
+<main>
+<aside id="levels" hidden>
+<label><span>Вы</span><meter id="localLevel" value="0"></meter></label>
+<label><span>Собеседник</span><meter id="peerLevel" value="0"></meter></label>
+<small id="micState"></small>
+</aside>
+<audio id="remote" hidden></audio>
+<section>
+<div class="preview">
+<div class="previewTag" data-i18n>Предпросмотр</div>
+<div id="portrait"></div>
+<div id="caption"></div>
+<div class="capacity" data-i18n>До 10 участников</div>
+</div>
+<div class="setup">
+<h1 id="title">Новая встреча</h1>
+<p id="hint">Выберите, как вас увидят собеседники.</p>
+<div id="security">
+<label class="duration"><span>Срок ссылки</span><select id="ttl" aria-label="Срок приглашения"><option value="5">5 минут</option><option value="15" selected>15 минут</option><option value="30">30 минут</option><option value="60">1 час</option></select></label>
+<label class="check"><input id="lobby" type="checkbox" checked><span>Зал ожидания</span></label>
+<label class="check"><input id="protect" type="checkbox"><span>Пароль встречи</span></label>
+</div>
+<div id="identity">
+<label><span>Ваше имя</span><input id="nickname" placeholder="Введите имя" maxlength="40" autocomplete="off"></label>
+<div class="avatarTitle"><span data-i18n>Аватар</span>
+<label class="upload"><span>Загрузить фото</span><input type="file" id="picture" accept="image/jpeg,image/png,image/webp"></label></div>
+<div id="avatars"></div>
+</div>
+<div id="visitor" hidden>
+<label id="passRow" hidden><span>Пароль встречи</span><input id="roomPass" type="password" maxlength="32" autocomplete="off"></label>
+</div>
+<div id="hostInfo" hidden><small id="policy"></small>
+<details id="secret" hidden><summary>Показать пароль</summary><code id="passValue"></code> <small>Передайте отдельно от ссылки</small></details></div>
+<div id="start"><button id="video">С видео</button><button id="audio">Только голос</button></div>
+</div>
+</section>
+<button hidden id="play">Включить звук собеседника</button>
+<div id="knock" hidden>
+<small>Имя указано гостем и не проверено</small>
+<h3 id="guestName" dir="auto"></h3>
+<button id="allow">Впустить</button> <button id="deny">Отклонить</button>
+</div>
+<div id="stage" hidden></div>
+</main>
+<footer hidden id="controls"><button id="mic">Выключить микрофон</button><button id="cam">Выключить камеру</button><button id="share">Показать экран</button><button id="end">Выйти из звонка</button><button id="revoke" hidden>Закрыть для всех</button></footer>
+<dialog id="panel" aria-labelledby="heading">
+<form id="preferences">
+<h2 id="heading">Настройки</h2>
+<label><span>Язык</span><select id="language"><option value="ru">Русский</option><option value="en">English</option></select></label>
+<label><span>Микрофон</span><select id="audioinput"></select></label>
+<label><span>Наушники или динамики</span><select id="audiooutput"></select></label>
+<fieldset>
+<legend>Проверка гарнитуры</legend>
+<label><span>Уровень микрофона</span><meter id="testLevel" value="0"></meter></label>
+<button type="button" id="record">Записать 3 секунды</button>
+<button type="button" id="listen" disabled>Прослушать</button>
+<button type="button" id="tone">Тест наушников</button>
+<small id="result" role="status"></small>
+</fieldset>
+<label><span>Камера</span><select id="videoinput"></select></label>
+<button type="button" id="detect">Разрешить доступ к микрофону и камере</button>
+<label class="check"><input type="checkbox" id="noise"><span>Подавление шума</span></label>
+<label class="check"><input type="checkbox" id="echo"><span>Подавление эха</span></label>
+<small id="notice" role="status"></small>
+<div><button type="button" id="cancel">Отмена</button> <button id="save">Сохранить</button></div>
+</form>
+</dialog>
+<script src="/livekit.js"></script>
+<script type="module" src="/app.js"></script>
+<dialog id="chat" aria-labelledby="chatTitle">
+<div class="row"><h2 id="chatTitle"></h2><button id="logout" hidden></button><button id="dismiss">×</button></div>
+<small id="problem" role="alert"></small>
+<form id="auth">
+<label><span id="loginLabel"></span><input name="login" autocomplete="username" pattern="[A-Za-z0-9_]{3,32}" required></label>
+<label><span id="passLabel"></span><input id="password" name="password" type="password" minlength="10" maxlength="128" autocomplete="current-password" required></label>
+<div class="row"><button id="signin"></button><button id="signup" type="submit"></button></div>
+<small id="guest"></small>
+</form>
+<div id="workspace" hidden>
+<form id="openChat" class="row"><select id="kind"><option value="direct" id="dm"></option><option value="create" id="group"></option></select><input id="target" required maxlength="60"><button>＋</button></form>
+<nav id="threads"></nav>
+<div id="conversation" hidden>
+<div id="members"></div>
+<form id="addMember" class="row"><input id="member" required maxlength="32"><button id="add"></button></form>
+<button id="older" hidden></button>
+<div id="history" role="log"></div>
+<form id="compose" class="row"><input id="message" maxlength="2000" required autocomplete="off"><button id="send"></button></form>
+</div>
+</div>
+</dialog>
+<script type="module" src="/chat.js"></script>
+</html>
